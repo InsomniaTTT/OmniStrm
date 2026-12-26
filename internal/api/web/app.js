@@ -1065,7 +1065,7 @@
     $('ol-dirdiff-depth-wrap').classList.toggle('hidden', !$('t-ol-dirdiff').checked);
   };
   $('btn-preset-excludes').onclick = () => {
-    const presets = ['更多无水印', '4ksj.net', 'HDBTHD', 'BBQDDQ', '/sample/'];
+    const presets = ['更多无水印', 'www.4ksj.net_发布', '/sample/'];
     const cur = $('t-excludes').value.split(',').map(s => s.trim()).filter(Boolean);
     const merged = [...cur];
     for (const p of presets) {
