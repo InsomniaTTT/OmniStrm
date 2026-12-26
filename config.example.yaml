@@ -20,16 +20,23 @@ tasks:
   # 适合：115 日常追更小目录、需要 302 签名直链或 OpenList 路径的场景
   # =========================================================================
   - id: "115-daily-tv"
-    name: "115 追更剧集（OpenList 增量）"
+    name: "115 追更剧集（OpenList 目录对比增量）"
     enabled: true
     source_type: "openlist"          # 默认值，可省略以兼容旧配置
-    cron: "0 0 */2 * * *"            # 每 2 小时一次（6 段带秒）
+    cron: "0 */15 * * * *"           # 每 15 分钟对比一次目录（未变目录 0 请求直接跳过）
     source_dir: "/115/剧集/追更"
     target_dir: "/opt/appdata/emby/strm/115追更"
     mode: "alist_url"                # alist_url / alist_path / path_replace
     public_url: ""
+    dir_diff: true                   # 开启目录对比增量：仅进入新增或修改时间变化的子目录
+    dir_diff_depth: 1                # 对比目录层级（1=一级子目录，2=分季二级目录）
+    min_video_size_mb: 100           # 自动过滤小于 100MB 的资源站广告小视频、Sample 样片与蓝光碎片段
+    exclude_patterns:                # 跳过匹配关键词或通配符的广告文件/目录
+      - "更多无水印"
+      - "4ksj.net"
+      - "/sample/"
     overwrite: false
-    only_new: true
+    only_new: false
     sync_delete: true
     concurrency: 20
     download:

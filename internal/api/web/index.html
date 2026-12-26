@@ -396,6 +396,21 @@
             <label class="checkbox-inline"><input type="checkbox" id="t-ol-urlencode" checked> URL 编码路径（生成本地明文路径时取消勾选）</label>
             <label class="checkbox-inline"><input type="checkbox" id="t-ol-withsign"> 附加签名（?sign=，仅替换为 http(s) 链接时开启）</label>
           </div>
+          <div class="field full divider-top">
+            <label class="checkbox-inline">
+              <input type="checkbox" id="t-ol-dirdiff">
+              <span><strong>启用目录对比增量（dir_diff）</strong> — 对比远端目录修改时间，未变化的老目录 0 请求直接跳过</span>
+            </label>
+          </div>
+          <div class="field full hidden" id="ol-dirdiff-depth-wrap">
+            <label for="t-ol-dirdiff-depth">对比目录层级（dir_diff_depth）</label>
+            <select id="t-ol-dirdiff-depth">
+              <option value="1">1 级子目录（推荐：电影库 / 单层剧集目录，每次仅 1 次根目录请求）</option>
+              <option value="2">2 级子目录（适合 /剧集/剧名/Season 1 分季目录追更）</option>
+              <option value="3">3 级子目录</option>
+            </select>
+            <span class="hint">首次运行将建立一次完整目录时间快照；之后点击「增量运行」仅进入新增或修改时间变化的目录（需要时可随时点「全量重扫」）</span>
+          </div>
         </div>
       </div>
 
@@ -521,8 +536,21 @@
           <input id="t-concurrency" type="number" min="1" placeholder="50">
         </div>
         <div class="field">
+          <label for="t-min-size">最小视频体积过滤（MB，防广告小片）</label>
+          <input id="t-min-size" type="number" min="0" placeholder="0（不过滤，建议填 100）">
+          <span class="hint">小于该体积的广告视频、Sample 样片与蓝光 BDMV 小碎片段将自动过滤</span>
+        </div>
+        <div class="field full">
           <label for="t-exts">视频后缀（逗号分隔，留空用默认）</label>
           <input id="t-exts" placeholder=".mp4, .mkv, .ts">
+        </div>
+        <div class="field full">
+          <label for="t-excludes">排除关键词 / 通配符（逗号分隔，自动跳过匹配的文件与子目录）</label>
+          <input id="t-excludes" placeholder="例如：更多无水印, 4ksj.net, HDBTHD, BBQDDQ, /sample/">
+          <div class="cron-chips">
+            <button type="button" class="chip" id="btn-preset-excludes">+ 填入常见资源站广告与 Sample 过滤规则</button>
+            <span class="hint" style="align-self:center">支持子串、<code>*</code> 通配符，或用 <code>/sample/</code> 精确匹配同名目录</span>
+          </div>
         </div>
 
         <div class="field full switches-grid">
@@ -583,6 +611,49 @@
       <div class="actions">
         <button type="button" class="btn primary" id="btn-copy-confirm">复制并编辑</button>
         <button type="button" class="btn ghost" id="btn-copy-cancel">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 实时扫描进度与更新明细弹窗 -->
+  <div class="modal-mask" id="logs-mask">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div class="logs-title-wrap">
+          <h3 id="logs-title">扫描与更新明细</h3>
+          <span class="badge gray" id="logs-status-badge">空闲</span>
+        </div>
+        <div class="logs-head-actions">
+          <button type="button" class="btn ghost sm" id="btn-logs-refresh">刷新</button>
+          <button type="button" class="icon-btn" id="btn-logs-close" aria-label="关闭">✕</button>
+        </div>
+      </div>
+
+      <div id="logs-current-bar" class="logs-current-bar hidden">
+        <span class="spinner"></span>
+        <span>正在检查目录：</span>
+        <code id="logs-current-dir">—</code>
+      </div>
+
+      <div id="logs-stats-bar" class="logs-stats-bar"></div>
+
+      <div class="logs-toolbar">
+        <div class="filter-pills" id="logs-kind-filters">
+          <button type="button" class="pill active" data-lkind="all">全部</button>
+          <button type="button" class="pill" data-lkind="changes">新增 &amp; 下载</button>
+          <button type="button" class="pill" data-lkind="dir_scan">变动目录</button>
+          <button type="button" class="pill" data-lkind="filtered">已过滤广告/小片</button>
+          <button type="button" class="pill" data-lkind="dir_skip">未变跳过目录</button>
+          <button type="button" class="pill" data-lkind="error">异常</button>
+        </div>
+        <label class="checkbox-inline" style="font-size:12.5px">
+          <input type="checkbox" id="logs-autoscroll" checked>
+          <span>自动滚到底部</span>
+        </label>
+      </div>
+
+      <div id="logs-list" class="logs-list">
+        <div class="logs-empty">暂无运行明细，点击任务的「运行」后将在此实时滚动展示更新条目。</div>
       </div>
     </div>
   </div>

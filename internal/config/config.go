@@ -164,10 +164,16 @@ type TaskConfig struct {
 	SentinelFile string `yaml:"sentinel_file,omitempty" json:"sentinel_file,omitempty"` // 挂载点哨兵文件，缺失时中止任务并阻断 sync_delete
 	SkipSymlinks *bool  `yaml:"skip_symlinks,omitempty" json:"skip_symlinks,omitempty"` // 是否跳过符号链接，默认 true
 
+	// 目录对比增量（仅 openlist 数据源可用）
+	DirDiff      bool `yaml:"dir_diff,omitempty" json:"dir_diff,omitempty"`             // 对比远端目录 modified 快照，跳过未变子目录
+	DirDiffDepth int  `yaml:"dir_diff_depth,omitempty" json:"dir_diff_depth,omitempty"` // 展开对比目录层级，默认 1（一级子目录）
+
 	// 通用执行与保护策略
 	Overwrite          bool           `yaml:"overwrite" json:"overwrite"`
 	Concurrency        int            `yaml:"concurrency" json:"concurrency"`
 	VideoExts          []string       `yaml:"video_exts" json:"video_exts"`                                           // 留空使用默认视频后缀
+	MinVideoSizeMB     int            `yaml:"min_video_size_mb,omitempty" json:"min_video_size_mb,omitempty"`         // 最小视频体积（MB），小于此值自动过滤；0 表示不过滤
+	ExcludePatterns    []string       `yaml:"exclude_patterns,omitempty" json:"exclude_patterns,omitempty"`           // 排除关键词或通配符列表（匹配文件名、目录名或相对路径）
 	SyncDelete         bool           `yaml:"sync_delete" json:"sync_delete"`                                         // 删除远端已不存在的本地 strm
 	MinVideosForDelete int            `yaml:"min_videos_for_delete,omitempty" json:"min_videos_for_delete,omitempty"` // 触发 sync_delete 的最低扫描视频数，默认 1
 	OnlyNew            bool           `yaml:"only_new" json:"only_new"`                                               // 仅处理基线后新增/变化的文件
@@ -239,6 +245,22 @@ func (t *TaskConfig) MinVideosGuard() int {
 		return 1
 	}
 	return t.MinVideosForDelete
+}
+
+// EffectiveDirDiffDepth 返回目录对比增量的展开层级（默认 1，即对比一级子目录）。
+func (t *TaskConfig) EffectiveDirDiffDepth() int {
+	if t.DirDiffDepth <= 0 {
+		return 1
+	}
+	return t.DirDiffDepth
+}
+
+// MinVideoSizeBytes 返回最小视频体积字节数阈值（<=0 表示不限制）。
+func (t *TaskConfig) MinVideoSizeBytes() int64 {
+	if t.MinVideoSizeMB <= 0 {
+		return 0
+	}
+	return int64(t.MinVideoSizeMB) << 20
 }
 
 // Exts 返回任务生效的视频后缀列表（统一小写、补点号）。
@@ -465,6 +487,12 @@ func (c *Config) Validate() error {
 		if t.MinVideosForDelete < 0 {
 			return fmt.Errorf("task %q: min_videos_for_delete 不能为负数", t.ID)
 		}
+		if t.MinVideoSizeMB < 0 {
+			return fmt.Errorf("task %q: min_video_size_mb 不能为负数", t.ID)
+		}
+		if t.DirDiffDepth < 0 || t.DirDiffDepth > 5 {
+			return fmt.Errorf("task %q: dir_diff_depth 必须在 0~5 之间", t.ID)
+		}
 		if t.Cron != "" {
 			if _, err := cronParser.Parse(t.Cron); err != nil {
 				return fmt.Errorf("task %q: cron 表达式非法: %w", t.ID, err)
@@ -589,7 +617,7 @@ func validateTree115Task(t TaskConfig) error {
 	if !strings.HasPrefix(t.SourceDir, "/") {
 		return fmt.Errorf("task %q: source_dir %q 必须以 / 开头", t.ID, t.SourceDir)
 	}
-	if t.WithSign || strings.TrimSpace(t.SentinelFile) != "" || t.SkipSymlinks != nil {
+	if t.WithSign || t.DirDiff || t.DirDiffDepth > 0 || strings.TrimSpace(t.SentinelFile) != "" || t.SkipSymlinks != nil {
 		return fmt.Errorf("task %q: tree_115 数据源不能配置其他数据源专属字段", t.ID)
 	}
 	mode := t.Mode
@@ -626,7 +654,7 @@ func validateLocalFSTask(t TaskConfig) error {
 	if !filepath.IsAbs(t.SourceDir) {
 		return fmt.Errorf("task %q: local_fs 数据源 source_dir %q 必须为本地绝对路径", t.ID, t.SourceDir)
 	}
-	if strings.TrimSpace(t.TreeFile) != "" || !t.HTTPAuth.IsEmpty() || t.WithSign {
+	if strings.TrimSpace(t.TreeFile) != "" || !t.HTTPAuth.IsEmpty() || t.WithSign || t.DirDiff || t.DirDiffDepth > 0 {
 		return fmt.Errorf("task %q: local_fs 数据源不能配置其他数据源专属字段", t.ID)
 	}
 	if strings.TrimSpace(t.SentinelFile) != "" && !filepath.IsAbs(t.SentinelFile) {
@@ -771,6 +799,26 @@ func (c *Config) Normalize() {
 		}
 		if t.Download.Enable && t.Download.Concurrency <= 0 {
 			t.Download.Concurrency = 5
+		}
+		if len(t.ExcludePatterns) > 0 {
+			cleaned := make([]string, 0, len(t.ExcludePatterns))
+			seenPat := map[string]bool{}
+			for _, p := range t.ExcludePatterns {
+				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
+				low := strings.ToLower(p)
+				if !seenPat[low] {
+					seenPat[low] = true
+					cleaned = append(cleaned, p)
+				}
+			}
+			if len(cleaned) == 0 {
+				t.ExcludePatterns = nil
+			} else {
+				t.ExcludePatterns = cleaned
+			}
 		}
 	}
 }

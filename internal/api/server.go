@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -81,6 +82,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/config", s.requireAuth(s.putConfig))
 	s.mux.HandleFunc("GET /api/tasks", s.requireAuth(s.listTasks))
 	s.mux.HandleFunc("POST /api/tasks/{id}/run", s.requireAuth(s.runTask))
+	s.mux.HandleFunc("GET /api/tasks/{id}/logs", s.requireAuth(s.getTaskLogs))
 	s.mux.HandleFunc("POST /api/alist/test", s.requireAuth(s.testAlist))
 	s.mux.HandleFunc("POST /api/sources/test", s.requireAuth(s.testSource))
 	s.mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.postAuthPassword))
@@ -127,12 +129,15 @@ func (s *Server) putConfig(w http.ResponseWriter, r *http.Request) {
 // TaskView 是任务配置 + 运行状态 + 下次触发时间的组合视图。
 type TaskView struct {
 	config.TaskConfig
-	Running   bool        `json:"running"`
-	LastStart *time.Time  `json:"last_start,omitempty"`
-	LastEnd   *time.Time  `json:"last_end,omitempty"`
-	LastError string      `json:"last_error,omitempty"`
-	Stats     *strm.Stats `json:"stats,omitempty"`
-	NextRun   *time.Time  `json:"next_run,omitempty"`
+	Running      bool                 `json:"running"`
+	FullScan     bool                 `json:"full_scan,omitempty"`
+	CurrentDir   string               `json:"current_dir,omitempty"`
+	LastStart    *time.Time           `json:"last_start,omitempty"`
+	LastEnd      *time.Time           `json:"last_end,omitempty"`
+	LastError    string               `json:"last_error,omitempty"`
+	Stats        *strm.Stats          `json:"stats,omitempty"`
+	RecentEvents []strm.ActivityEvent `json:"recent_events,omitempty"`
+	NextRun      *time.Time           `json:"next_run,omitempty"`
 }
 
 func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
@@ -144,11 +149,16 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		v := TaskView{TaskConfig: t}
 		if st, ok := statuses[t.ID]; ok {
 			v.Running = st.Running
+			v.FullScan = st.FullScan
+			v.CurrentDir = st.CurrentDir
 			v.LastStart = st.LastStart
 			v.LastEnd = st.LastEnd
 			v.LastError = st.LastError
 			if st.Stats != nil {
 				v.Stats = st.Stats
+			}
+			if len(st.RecentEvents) > 0 {
+				v.RecentEvents = st.RecentEvents
 			}
 		}
 		if n, ok := nextRuns[t.ID]; ok {
@@ -165,7 +175,9 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := r.PathValue("id")
-	if err := s.app.StartTask(id); err != nil {
+	qFull := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("full")))
+	forceFull := qFull == "1" || qFull == "true"
+	if err := s.app.StartTaskWithOptions(id, forceFull); err != nil {
 		switch {
 		case errors.Is(err, app.ErrTaskNotFound):
 			writeError(w, http.StatusNotFound, err.Error())
@@ -176,7 +188,31 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started"})
+	mode := "incremental"
+	if forceFull {
+		mode = "full"
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "scan_mode": mode})
+}
+
+func (s *Server) getTaskLogs(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	var afterSeq int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("after")); raw != "" {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			afterSeq = parsed
+		}
+	}
+	logs, err := s.app.TaskLogs(id, afterSeq)
+	if err != nil {
+		if errors.Is(err, app.ErrTaskNotFound) {
+			writeError(w, http.StatusNotFound, err.Error())
+			return
+		}
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, logs)
 }
 
 type testReq struct {

@@ -1,4 +1,4 @@
-// Package strm 实现基于统一 Source 接口的并发扫描、.strm 生成、伴生文件本地化与同步删除逻辑。
+// Package strm 实现基于统一 Source 接口的并发扫描、.strm 生成、伴生文件本地化、过滤与同步删除逻辑。
 package strm
 
 import (
@@ -19,13 +19,23 @@ import (
 
 // Stats 是一次任务运行的统计结果。
 type Stats struct {
-	Scanned         int `json:"scanned"`          // 扫描到的视频文件数
+	DirsScanned     int `json:"dirs_scanned"`     // 实际请求列目录的目录数
+	DirsSkipped     int `json:"dirs_skipped"`     // 目录对比未变化直接跳过的目录数
+	Scanned         int `json:"scanned"`          // 扫描到的有效视频文件数
 	Created         int `json:"created"`          // 新生成/覆盖的 strm 数
 	Skipped         int `json:"skipped"`          // 已存在且未覆盖而跳过的 strm 数
+	Filtered        int `json:"filtered"`         // 因体积过小或命中排除规则过滤的条目数
 	Deleted         int `json:"deleted"`          // 同步删除的本地 strm 数
 	Downloaded      int `json:"downloaded"`       // 下载/拷贝的伴生文件数
-	Failed          int `json:"failed"`           // 处理失败的文件数
+	Failed          int `json:"failed"`           // 处理失败的文件/目录数
 	BaselineSkipped int `json:"baseline_skipped"` // only_new 任务被基线过滤跳过的文件数
+}
+
+// RunResult 封装单次运行的统计、更新后的基线条目以及文件级失败源路径列表。
+type RunResult struct {
+	Stats         *Stats
+	Baseline      []string
+	FailedFullIDs []string
 }
 
 // Runner 执行 STRM 生成任务，面向 source.Source 接口编程。
@@ -36,15 +46,83 @@ func New() *Runner {
 	return &Runner{}
 }
 
-// Run 执行一次全量任务，返回统计；only_new 任务还返回本次扫描到的完整基线条目（"FullID:Size"，已排序）。
-// baseline 非 nil 时启用 only_new 基线过滤：基线内且本地文件不存在的条目直接跳过；
-// 基线内但本地已有产物的条目照常处理（计入 generated，保护 sync_delete 不误删）。
+type runnerWalkObserver struct {
+	mu              *sync.Mutex
+	stats           *Stats
+	tracker         *ActivityTracker
+	task            config.TaskConfig
+	generated       map[string]bool
+	preservedVideos *int
+}
+
+func (o *runnerWalkObserver) OnDirEnter(dir string) {
+	o.tracker.SetCurrentDir(dir)
+	o.mu.Lock()
+	o.stats.DirsScanned++
+	snap := *o.stats
+	o.mu.Unlock()
+	o.tracker.SetStats(snap)
+}
+
+func (o *runnerWalkObserver) OnDirChanged(relDir, reason string) {
+	o.tracker.Emit(EventDirScan, relDir, reason)
+}
+
+func (o *runnerWalkObserver) OnDirSkipped(relDir, _ string, modified string) {
+	preserved := 0
+	var localStrms []string
+	if o.task.SyncDelete {
+		if localDir, err := relLocalPath(o.task, relDir); err == nil {
+			_ = filepath.WalkDir(localDir, func(p string, d os.DirEntry, walkErr error) error {
+				if walkErr == nil && !d.IsDir() && strings.EqualFold(filepath.Ext(p), ".strm") {
+					localStrms = append(localStrms, p)
+					preserved++
+				}
+				return nil
+			})
+		}
+	}
+	o.mu.Lock()
+	o.stats.DirsSkipped++
+	for _, p := range localStrms {
+		o.generated[p] = true
+	}
+	*o.preservedVideos += preserved
+	snap := *o.stats
+	o.mu.Unlock()
+	o.tracker.SetStats(snap)
+	o.tracker.Emit(EventDirSkip, relDir, "目录未变化 ("+modified+")")
+}
+
+func (o *runnerWalkObserver) OnDirError(dir string, err error) {
+	o.tracker.Emit(EventError, dir, "列目录失败: "+err.Error())
+}
+
+func (o *runnerWalkObserver) OnExcludedDir(relDir, pattern string) {
+	o.mu.Lock()
+	o.stats.Filtered++
+	snap := *o.stats
+	o.mu.Unlock()
+	o.tracker.SetStats(snap)
+	o.tracker.Emit(EventFiltered, relDir+"/", fmt.Sprintf("跳过排除目录 (规则 %q)", pattern))
+}
+
+// Run 执行一次任务（兼容旧调用签名）。
 func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskConfig, baseline []string, log *slog.Logger) (*Stats, []string, error) {
-	if err := src.HealthCheck(ctx); err != nil {
+	res, err := r.RunWithTracker(ctx, src, task, baseline, nil, log)
+	if res == nil {
 		return nil, nil, err
 	}
+	return res.Stats, res.Baseline, err
+}
+
+// RunWithTracker 执行任务并通过 ActivityTracker 实时上报当前扫描目录、统计计数与文件更新明细。
+func (r *Runner) RunWithTracker(ctx context.Context, src source.Source, task config.TaskConfig, baseline []string, tracker *ActivityTracker, log *slog.Logger) (*RunResult, error) {
+	if err := src.HealthCheck(ctx); err != nil {
+		return nil, err
+	}
 	if err := os.MkdirAll(task.TargetDir, 0o755); err != nil {
-		return nil, nil, fmt.Errorf("创建目标目录失败: %w", err)
+		return nil, fmt.Errorf("创建目标目录失败: %w", err)
 	}
 
 	stats := &Stats{}
@@ -53,6 +131,7 @@ func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskCon
 		exts[e] = true
 	}
 	downloadExts := task.DownloadExts()
+	minVideoBytes := task.MinVideoSizeBytes()
 
 	var baselineSet map[string]bool
 	if baseline != nil {
@@ -69,52 +148,103 @@ func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskCon
 	generated := map[string]bool{}
 	var scanFailed int
 	var remoteVideos int
+	var preservedVideos int
 	entries := make([]string, 0)
+	failedFullIDs := make([]string, 0)
+
+	if obsSrc, ok := src.(source.ObservableSource); ok {
+		obsSrc.SetWalkObserver(&runnerWalkObserver{
+			mu:              &mu,
+			stats:           stats,
+			tracker:         tracker,
+			task:            task,
+			generated:       generated,
+			preservedVideos: &preservedVideos,
+		})
+	}
 
 	walkFailed, walkErr := src.Walk(ctx, func(item source.MediaItem) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
 		ext := strings.ToLower(path.Ext(item.Name))
-		if !exts[ext] {
-			if downloadExts[ext] {
-				entry := ""
-				if task.OnlyNew || baselineSet != nil {
-					entry = fmt.Sprintf("%s:%d", item.FullID, item.Size)
-				}
-				if task.OnlyNew {
-					entries = append(entries, entry)
-				}
-				if baselineSet != nil && baselineSet[entry] {
-					if local, err := relLocalPath(task, item.RelPath); err != nil || !fileExists(local) {
-						mu.Lock()
-						stats.BaselineSkipped++
-						mu.Unlock()
-						return nil
-					}
-				}
-				wg.Add(1)
-				select {
-				case dlSem <- struct{}{}:
-				case <-ctx.Done():
-					wg.Done()
-					return ctx.Err()
-				}
-				go func(it source.MediaItem) {
-					defer wg.Done()
-					defer func() { <-dlSem }()
-					downloaded, err := r.downloadOne(ctx, src, task, it, log)
-					mu.Lock()
-					defer mu.Unlock()
-					switch {
-					case err != nil:
-						stats.Failed++
-						log.Warn("下载伴生文件失败", "path", it.FullID, "err", err)
-					case downloaded:
-						stats.Downloaded++
-					}
-				}(item)
+		isVideo := exts[ext]
+		isCompanion := !isVideo && downloadExts[ext]
+		if !isVideo && !isCompanion {
+			return nil
+		}
+
+		// 1. 排除关键词/通配符过滤（同时作用于视频与伴生文件，防止下载广告图片/NFO）
+		if pat, excluded := source.MatchExclude(item.RelPath, item.Name, task.ExcludePatterns); excluded {
+			mu.Lock()
+			stats.Filtered++
+			snap := *stats
+			mu.Unlock()
+			tracker.SetStats(snap)
+			tracker.Emit(EventFiltered, item.RelPath, fmt.Sprintf("命中排除规则 %q", pat))
+			return nil
+		}
+
+		// 2. 伴生文件分支
+		if isCompanion {
+			entry := ""
+			if task.OnlyNew || baselineSet != nil {
+				entry = fmt.Sprintf("%s:%d", item.FullID, item.Size)
 			}
+			if task.OnlyNew {
+				entries = append(entries, entry)
+			}
+			if baselineSet != nil && baselineSet[entry] {
+				if local, err := relLocalPath(task, item.RelPath); err != nil || !fileExists(local) {
+					mu.Lock()
+					stats.BaselineSkipped++
+					snap := *stats
+					mu.Unlock()
+					tracker.SetStats(snap)
+					return nil
+				}
+			}
+			wg.Add(1)
+			select {
+			case dlSem <- struct{}{}:
+			case <-ctx.Done():
+				wg.Done()
+				return ctx.Err()
+			}
+			go func(it source.MediaItem) {
+				defer wg.Done()
+				defer func() { <-dlSem }()
+				downloaded, err := r.downloadOne(ctx, src, task, it, log)
+				mu.Lock()
+				switch {
+				case err != nil:
+					stats.Failed++
+					failedFullIDs = append(failedFullIDs, it.FullID)
+					log.Warn("下载伴生文件失败", "path", it.FullID, "err", err)
+				case downloaded:
+					stats.Downloaded++
+				}
+				snap := *stats
+				mu.Unlock()
+				tracker.SetStats(snap)
+				switch {
+				case err != nil:
+					tracker.Emit(EventError, it.RelPath, "下载伴生失败: "+err.Error())
+				case downloaded:
+					tracker.Emit(EventDownloaded, it.RelPath, source.FormatSizeMB(it.Size))
+				}
+			}(item)
+			return nil
+		}
+
+		// 3. 视频最小体积过滤（过滤几 MB 的广告视频、Sample 样片与蓝光 BDMV 小碎片段）
+		if minVideoBytes > 0 && item.Size >= 0 && item.Size < minVideoBytes {
+			mu.Lock()
+			stats.Filtered++
+			snap := *stats
+			mu.Unlock()
+			tracker.SetStats(snap)
+			tracker.Emit(EventFiltered, item.RelPath, fmt.Sprintf("小于 %d MB (实际 %s)", task.MinVideoSizeMB, source.FormatSizeMB(item.Size)))
 			return nil
 		}
 
@@ -130,14 +260,18 @@ func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskCon
 			if local, err := localStrmPath(task, item.RelPath); err != nil || !fileExists(local) {
 				mu.Lock()
 				stats.BaselineSkipped++
+				snap := *stats
 				mu.Unlock()
+				tracker.SetStats(snap)
 				return nil
 			}
 		}
 
 		mu.Lock()
 		stats.Scanned++
+		snap := *stats
 		mu.Unlock()
+		tracker.SetStats(snap)
 
 		wg.Add(1)
 		select {
@@ -151,11 +285,11 @@ func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskCon
 			defer func() { <-sem }()
 			local, ok, err := r.processOne(ctx, src, task, it, log)
 			mu.Lock()
-			defer mu.Unlock()
 			switch {
 			case err != nil:
 				stats.Failed++
 				scanFailed++
+				failedFullIDs = append(failedFullIDs, it.FullID)
 				log.Warn("生成 strm 失败", "path", it.FullID, "err", err)
 			case ok:
 				stats.Created++
@@ -163,6 +297,16 @@ func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskCon
 			default:
 				stats.Skipped++
 				generated[local] = true
+			}
+			curSnap := *stats
+			mu.Unlock()
+			tracker.SetStats(curSnap)
+			switch {
+			case err != nil:
+				tracker.Emit(EventError, it.RelPath, "生成 STRM 失败: "+err.Error())
+			case ok:
+				strmRel := strings.TrimSuffix(it.RelPath, path.Ext(it.RelPath)) + ".strm"
+				tracker.Emit(EventCreated, strmRel, source.FormatSizeMB(it.Size))
 			}
 		}(item)
 		return nil
@@ -173,41 +317,52 @@ func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskCon
 		mu.Lock()
 		stats.Failed += walkFailed
 		scanFailed += walkFailed
+		tracker.SetStats(*stats)
 		mu.Unlock()
 	}
 	if walkErr != nil {
-		return stats, nil, walkErr
+		return &RunResult{Stats: stats, FailedFullIDs: failedFullIDs}, walkErr
 	}
 	if err := ctx.Err(); err != nil {
-		return stats, nil, err
+		return &RunResult{Stats: stats, FailedFullIDs: failedFullIDs}, err
 	}
 
-	// 存在任何扫描/生成失败或远端视频数低于保护阈值时跳过同步删除，防止异常数据误清空本地。
+	// 存在任何扫描/生成失败或远端视频数（含剪枝保留目录内已有 strm）低于保护阈值时跳过同步删除。
 	if task.SyncDelete {
 		var guardErr error
 		if guard, ok := src.(interface{ CheckSyncDelete() error }); ok {
 			guardErr = guard.CheckSyncDelete()
 		}
+		totalEffectiveVideos := remoteVideos + preservedVideos
 		switch {
 		case scanFailed > 0:
 			log.Warn("本次运行存在失败项，已跳过同步删除以保护数据", "failed", scanFailed)
-		case remoteVideos < task.MinVideosGuard():
+			tracker.Emit(EventInfo, "", fmt.Sprintf("存在 %d 个失败项，已自动阻断同步删除以保护本地媒体库", scanFailed))
+		case totalEffectiveVideos < task.MinVideosGuard():
 			log.Warn("本次扫描视频数低于保护阈值，已跳过同步删除以保护数据",
-				"videos", remoteVideos, "min", task.MinVideosGuard())
+				"videos", totalEffectiveVideos, "min", task.MinVideosGuard())
+			tracker.Emit(EventInfo, "", fmt.Sprintf("有效视频数 (%d) 低于保护阈值 (%d)，已自动阻断同步删除", totalEffectiveVideos, task.MinVideosGuard()))
 		case guardErr != nil:
 			log.Warn("未能确认数据源完整性，已跳过同步删除", "err", guardErr)
+			tracker.Emit(EventInfo, "", "数据源完整性校验未通过，已跳过同步删除: "+guardErr.Error())
 		default:
-			deleted, delFailed, err := syncDelete(task.TargetDir, generated, log)
+			deleted, delFailed, err := syncDelete(task.TargetDir, generated, tracker, log)
 			stats.Deleted = deleted
 			stats.Failed += delFailed
 			if err != nil {
 				stats.Failed++
 				log.Warn("同步删除失败", "err", err)
+				tracker.Emit(EventError, task.TargetDir, "同步删除失败: "+err.Error())
 			}
+			tracker.SetStats(*stats)
 		}
 	}
 	sort.Strings(entries)
-	return stats, entries, nil
+	return &RunResult{
+		Stats:         stats,
+		Baseline:      entries,
+		FailedFullIDs: failedFullIDs,
+	}, nil
 }
 
 // processOne 处理单个视频文件。返回本地 strm 路径与是否新写入。
@@ -257,6 +412,7 @@ func (r *Runner) Snapshot(ctx context.Context, src source.Source, task config.Ta
 	for e := range task.DownloadExts() {
 		exts[e] = true
 	}
+	minVideoBytes := task.MinVideoSizeBytes()
 
 	videoCount := 0
 	entries := make([]string, 0)
@@ -265,11 +421,18 @@ func (r *Runner) Snapshot(ctx context.Context, src source.Source, task config.Ta
 			return err
 		}
 		ext := strings.ToLower(path.Ext(item.Name))
-		if exts[ext] {
-			entries = append(entries, fmt.Sprintf("%s:%d", item.FullID, item.Size))
-			if videoExts[ext] {
-				videoCount++
-			}
+		if !exts[ext] {
+			return nil
+		}
+		if _, excluded := source.MatchExclude(item.RelPath, item.Name, task.ExcludePatterns); excluded {
+			return nil
+		}
+		if videoExts[ext] && minVideoBytes > 0 && item.Size >= 0 && item.Size < minVideoBytes {
+			return nil
+		}
+		entries = append(entries, fmt.Sprintf("%s:%d", item.FullID, item.Size))
+		if videoExts[ext] {
+			videoCount++
 		}
 		return nil
 	})
@@ -421,7 +584,7 @@ func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
 }
 
 // syncDelete 删除 targetDir 下不在 generated 集合中的 .strm 文件并清理空目录。
-func syncDelete(targetDir string, generated map[string]bool, log *slog.Logger) (deleted int, failed int, err error) {
+func syncDelete(targetDir string, generated map[string]bool, tracker *ActivityTracker, log *slog.Logger) (deleted int, failed int, err error) {
 	clean := filepath.Clean(targetDir)
 	if clean == "" || clean == "." || filepath.Dir(clean) == clean {
 		return 0, 0, fmt.Errorf("拒绝在根目录或当前目录执行同步删除: %q", targetDir)
@@ -437,10 +600,16 @@ func syncDelete(targetDir string, generated map[string]bool, log *slog.Logger) (
 			if rmErr := os.Remove(p); rmErr != nil {
 				failed++
 				log.Warn("删除失败", "path", p, "err", rmErr)
+				tracker.Emit(EventError, p, "删除旧 STRM 失败: "+rmErr.Error())
 				return nil
 			}
 			deleted++
 			log.Info("删除多余 strm", "path", p)
+			rel := p
+			if r, rErr := filepath.Rel(clean, p); rErr == nil {
+				rel = filepath.ToSlash(r)
+			}
+			tracker.Emit(EventDeleted, rel, "远端已删除或已被新过滤规则排除")
 		}
 		return nil
 	})

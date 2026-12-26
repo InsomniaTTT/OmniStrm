@@ -37,7 +37,27 @@
   let toastTimer = null;
   let pollFastTimer = null;
   let pollSlowTimer = null;
+  let activeLogTaskId = null;
+  let activeLogFilter = 'all';
+  let activeLogEvents = [];
+  let logPollTimer = null;
   const PAGE_SIZE = 10;
+
+  const EVENT_BADGE = {
+    info: { label: '信息', cls: 'gray' },
+    dir_scan: { label: '变动目录', cls: 'src-openlist' },
+    dir_skip: { label: '未变跳过', cls: 'gray' },
+    created: { label: '新增 STRM', cls: 'green' },
+    downloaded: { label: '伴生下载', cls: 'src-openlist' },
+    filtered: { label: '已过滤', cls: 'amber' },
+    deleted: { label: '同步删除', cls: 'red' },
+    error: { label: '异常', cls: 'red' },
+  };
+
+  function fmtShortTime(iso) {
+    if (!iso) return '—';
+    return new Date(iso).toLocaleTimeString('zh-CN', { hour12: false });
+  }
 
   function esc(s) {
     return String(s ?? '').replace(/[&<>"']/g, c => (
@@ -300,23 +320,59 @@
 
     box.innerHTML = pageTasks.map(t => {
       const srcType = t.source_type || 'openlist';
+      const s = t.stats || {};
       let statusHTML = '<span class="status-line">尚未运行</span>';
       if (t.running) {
-        statusHTML = '<span class="status-line"><span class="spinner"></span>正在扫描并生成…</span>';
+        const modeText = t.full_scan ? '强制全量重扫中…' : (t.dir_diff ? '目录对比增量扫描中…' : '正在扫描并生成…');
+        statusHTML = `<span class="status-line is-running">
+          <span class="spinner"></span>
+          <strong>${esc(modeText)}</strong>
+          ${s.dirs_scanned ? `<span class="stat-pill">已检目录 ${s.dirs_scanned}</span>` : ''}
+          ${s.dirs_skipped ? `<span class="stat-pill ok">未变跳过 ${s.dirs_skipped}</span>` : ''}
+          <span class="stat-pill">视频 ${s.scanned ?? 0}</span>
+          <span class="stat-pill ${s.created ? 'ok' : ''}">新增 ${s.created ?? 0}</span>
+          ${s.downloaded ? `<span class="stat-pill">伴生 ${s.downloaded}</span>` : ''}
+          ${s.filtered ? `<span class="stat-pill warn">过滤 ${s.filtered}</span>` : ''}
+          ${s.failed ? `<span class="stat-pill err">失败 ${s.failed}</span>` : ''}
+        </span>`;
       } else if (t.last_error) {
         statusHTML = `<span class="status-line err">上次失败：${esc(t.last_error)}</span>`;
       } else if (t.last_end) {
-        const s = t.stats || {};
         statusHTML = `<span class="status-line">
           <span>上次 ${esc(fmtTime(t.last_end))}</span>
+          ${s.dirs_skipped ? `<span class="stat-pill ok">跳过未变目录 ${s.dirs_skipped}</span>` : ''}
           <span class="stat-pill">扫描 ${s.scanned ?? 0}</span>
-          <span class="stat-pill">新增 ${s.created ?? 0}</span>
+          <span class="stat-pill ${s.created ? 'ok' : ''}">新增 ${s.created ?? 0}</span>
           <span class="stat-pill">跳过 ${s.skipped ?? 0}</span>
+          ${s.filtered ? `<span class="stat-pill warn">过滤 ${s.filtered}</span>` : ''}
           ${s.deleted ? `<span class="stat-pill">删除 ${s.deleted}</span>` : ''}
           ${s.downloaded ? `<span class="stat-pill">伴生 ${s.downloaded}</span>` : ''}
           ${s.baseline_skipped ? `<span class="stat-pill">基线跳过 ${s.baseline_skipped}</span>` : ''}
           ${s.failed ? `<span class="stat-pill err">失败 ${s.failed}</span>` : ''}
         </span>`;
+      }
+
+      let liveActivityHTML = '';
+      const recents = Array.isArray(t.recent_events) ? t.recent_events : [];
+      if (t.running || recents.length > 0) {
+        const curLine = t.running && t.current_dir
+          ? `<div class="live-cur-dir">正在检查：<code>${esc(t.current_dir)}</code></div>`
+          : '';
+        const itemsHTML = recents.slice(-5).map(ev => {
+          const b = EVENT_BADGE[ev.kind] || EVENT_BADGE.info;
+          return `<div class="live-ev-row">
+            <span class="live-ev-time">${esc(fmtShortTime(ev.time))}</span>
+            <span class="badge ${b.cls}">${esc(b.label)}</span>
+            <code class="live-ev-path">${esc(ev.path || '—')}</code>
+            ${ev.detail ? `<span class="live-ev-detail">${esc(ev.detail)}</span>` : ''}
+          </div>`;
+        }).join('');
+        if (curLine || itemsHTML) {
+          liveActivityHTML = `<div class="task-live-box">
+            ${curLine}
+            ${itemsHTML ? `<div class="live-ev-list">${itemsHTML}</div>` : ''}
+          </div>`;
+        }
       }
 
       const extraMeta = [];
@@ -332,7 +388,13 @@
         if (t.mode === 'path_replace') extraMeta.push(`前缀替换：<code>${esc(t.url_prefix)} → ${esc(t.prefix_to || '（去除）')}</code>`);
         if (t.mode === 'alist_url' && t.public_url) extraMeta.push(`公网地址：<code>${esc(t.public_url)}</code>`);
       }
+      if (t.exclude_patterns?.length) extraMeta.push(`排除规则：<code>${esc(t.exclude_patterns.join(', '))}</code>`);
       if (t.next_run) extraMeta.push(`下次定时：${esc(fmtTime(t.next_run))}`);
+
+      const runBtnLabel = (srcType === 'openlist' && t.dir_diff) ? '增量运行' : '运行';
+      const fullRunBtn = (srcType === 'openlist' && t.dir_diff)
+        ? `<button type="button" class="btn ghost sm" data-run-full="${esc(t.id)}" title="忽略目录时间快照，强制全量扫描并刷新快照" ${t.running || t.enabled === false ? 'disabled' : ''}>全量重扫</button>`
+        : '';
 
       return `<article class="task ${t.enabled === false ? 'is-disabled' : ''}">
         <div class="task-head">
@@ -342,6 +404,8 @@
           <span class="badge">${esc(MODE_LABEL[t.mode] || t.mode)}</span>
           ${t.enabled === false ? '<span class="badge red">已禁用</span>' : ''}
           ${t.cron ? `<span class="badge amber">定时 ${esc(t.cron)}</span>` : '<span class="badge gray">仅手动</span>'}
+          ${srcType === 'openlist' && t.dir_diff ? `<span class="badge green">目录对比增量 L${esc(t.dir_diff_depth || 1)}</span>` : ''}
+          ${t.min_video_size_mb > 0 ? `<span class="badge gray">≥ ${esc(t.min_video_size_mb)} MB</span>` : ''}
           ${t.only_new ? '<span class="badge gray">仅新增</span>' : ''}
           ${t.sync_delete ? '<span class="badge gray">同步删除</span>' : ''}
           ${t.overwrite ? '<span class="badge gray">覆盖</span>' : ''}
@@ -352,10 +416,13 @@
           <div>输出到：<code>${esc(t.target_dir)}</code></div>
         </div>
         ${extraMeta.length ? `<div class="task-meta">${extraMeta.map(x => `<span>${x}</span>`).join('')}</div>` : ''}
+        ${liveActivityHTML}
         <div class="task-foot">
           ${statusHTML}
           <div class="task-actions">
-            <button type="button" class="btn ghost sm" data-run="${esc(t.id)}" ${t.running || t.enabled === false ? 'disabled' : ''}>运行</button>
+            <button type="button" class="btn ghost sm" data-run="${esc(t.id)}" ${t.running || t.enabled === false ? 'disabled' : ''}>${runBtnLabel}</button>
+            ${fullRunBtn}
+            <button type="button" class="btn ghost sm" data-logs="${esc(t.id)}">更新明细</button>
             <button type="button" class="btn ghost sm" data-toggle="${esc(t.id)}">${t.enabled === false ? '启用' : '禁用'}</button>
             <button type="button" class="btn ghost sm" data-edit="${esc(t.id)}">编辑</button>
             <button type="button" class="btn ghost sm" data-copy="${esc(t.id)}">复制</button>
@@ -425,7 +492,9 @@
     $('t-cron').value = task?.cron || '';
     $('t-target').value = task?.target_dir || '';
     $('t-concurrency').value = task?.concurrency || 50;
+    $('t-min-size').value = task?.min_video_size_mb > 0 ? task.min_video_size_mb : '';
     $('t-exts').value = (task?.video_exts || []).join(', ');
+    $('t-excludes').value = (task?.exclude_patterns || []).join(', ');
     $('t-enabled').checked = task?.enabled !== false;
     $('t-overwrite').checked = !!task?.overwrite;
     $('t-only-new').checked = !!task?.only_new;
@@ -451,6 +520,9 @@
     $('t-ol-prefix-to').value = srcType === 'openlist' ? (task?.prefix_to || '') : '';
     $('t-ol-urlencode').checked = srcType === 'openlist' ? (task?.url_encode !== false) : true;
     $('t-ol-withsign').checked = srcType === 'openlist' ? !!task?.with_sign : false;
+    $('t-ol-dirdiff').checked = srcType === 'openlist' ? !!task?.dir_diff : true;
+    $('t-ol-dirdiff-depth').value = String(srcType === 'openlist' ? (task?.dir_diff_depth || 1) : 1);
+    $('ol-dirdiff-depth-wrap').classList.toggle('hidden', !$('t-ol-dirdiff').checked);
 
     const trMode = srcType === 'tree_115' ? (task?.mode || 'http_url') : 'http_url';
     $('t-tr-file').value = srcType === 'tree_115' ? (task?.tree_file || '') : '';
@@ -509,7 +581,9 @@
       min_videos_for_delete: $('t-sync').checked ? (parseInt($('t-min-videos').value, 10) || 1) : 0,
       only_new: $('t-only-new').checked,
       concurrency: parseInt($('t-concurrency').value, 10) || 50,
+      min_video_size_mb: Math.max(0, parseInt($('t-min-size').value, 10) || 0),
       video_exts: $('t-exts').value.split(',').map(s => s.trim()).filter(Boolean),
+      exclude_patterns: $('t-excludes').value.split(',').map(s => s.trim()).filter(Boolean),
       download: {
         enable: $('t-dl-enable').checked,
         subtitle: $('t-dl-subtitle').checked,
@@ -522,6 +596,7 @@
 
     if (editingSourceType === 'openlist') {
       const mode = $('t-ol-mode').value;
+      const dirDiff = $('t-ol-dirdiff').checked;
       return {
         ...base,
         source_dir: $('t-ol-source').value.trim(),
@@ -531,6 +606,8 @@
         prefix_to: mode === 'path_replace' ? $('t-ol-prefix-to').value.trim() : '',
         url_encode: mode === 'path_replace' ? $('t-ol-urlencode').checked : true,
         with_sign: mode === 'path_replace' ? $('t-ol-withsign').checked : false,
+        dir_diff: dirDiff,
+        dir_diff_depth: dirDiff ? (parseInt($('t-ol-dirdiff-depth').value, 10) || 1) : 0,
       };
     }
 
@@ -583,10 +660,10 @@
     stopPolling();
     pollFastTimer = setInterval(() => {
       if (tasks.some(t => t.running)) refreshTasks().catch(() => {});
-    }, 2000);
+    }, 1000);
     pollSlowTimer = setInterval(() => {
       refreshTasks().catch(() => {});
-    }, 15000);
+    }, 12000);
   }
 
   function stopPolling() {
@@ -594,6 +671,122 @@
     clearInterval(pollSlowTimer);
     pollFastTimer = null;
     pollSlowTimer = null;
+    stopLogPolling();
+  }
+
+  // --- 实时扫描与更新明细弹窗 ---
+  function stopLogPolling() {
+    clearInterval(logPollTimer);
+    logPollTimer = null;
+  }
+
+  function matchLogFilter(ev) {
+    if (activeLogFilter === 'all') return true;
+    if (activeLogFilter === 'changes') {
+      return ev.kind === 'created' || ev.kind === 'downloaded' || ev.kind === 'deleted';
+    }
+    return ev.kind === activeLogFilter;
+  }
+
+  function renderLogEvents(data) {
+    const badge = $('logs-status-badge');
+    if (data.running) {
+      badge.textContent = data.full_scan ? '正在强制全量重扫' : '正在增量扫描';
+      badge.className = 'badge green';
+    } else if (data.last_error) {
+      badge.textContent = '上次运行异常';
+      badge.className = 'badge red';
+    } else if (data.last_end) {
+      badge.textContent = '已完成 · ' + fmtTime(data.last_end);
+      badge.className = 'badge gray';
+    } else {
+      badge.textContent = '尚未运行';
+      badge.className = 'badge gray';
+    }
+
+    const curBar = $('logs-current-bar');
+    if (data.running && data.current_dir) {
+      curBar.classList.remove('hidden');
+      $('logs-current-dir').textContent = data.current_dir;
+    } else {
+      curBar.classList.add('hidden');
+    }
+
+    const s = data.stats || {};
+    $('logs-stats-bar').innerHTML = `
+      <span class="stat-pill">检查目录 ${s.dirs_scanned ?? 0}</span>
+      <span class="stat-pill ok">跳过未变目录 ${s.dirs_skipped ?? 0}</span>
+      <span class="stat-pill">有效视频 ${s.scanned ?? 0}</span>
+      <span class="stat-pill ok">新增 STRM ${s.created ?? 0}</span>
+      <span class="stat-pill">跳过已有 ${s.skipped ?? 0}</span>
+      <span class="stat-pill">伴生下载 ${s.downloaded ?? 0}</span>
+      <span class="stat-pill warn">过滤广告/小片 ${s.filtered ?? 0}</span>
+      ${s.deleted ? `<span class="stat-pill err">同步删除 ${s.deleted}</span>` : ''}
+      ${s.failed ? `<span class="stat-pill err">失败 ${s.failed}</span>` : ''}
+    `;
+
+    const listEl = $('logs-list');
+    const visible = activeLogEvents.filter(matchLogFilter);
+    if (!visible.length) {
+      listEl.innerHTML = `<div class="logs-empty">${
+        activeLogEvents.length
+          ? '当前筛选分类下暂无记录（可切换上方「全部」查看）'
+          : '暂无运行记录，点击「增量运行」后将实时展示目录对比与文件更新条目'
+      }</div>`;
+      return;
+    }
+
+    listEl.innerHTML = visible.map(ev => {
+      const b = EVENT_BADGE[ev.kind] || EVENT_BADGE.info;
+      return `<div class="log-row kind-${esc(ev.kind)}">
+        <span class="log-time">${esc(fmtShortTime(ev.time))}</span>
+        <span class="badge ${b.cls}">${esc(b.label)}</span>
+        <span class="log-main">
+          ${ev.path ? `<code class="log-path">${esc(ev.path)}</code>` : ''}
+          ${ev.detail ? `<span class="log-detail">${esc(ev.detail)}</span>` : ''}
+        </span>
+      </div>`;
+    }).join('');
+
+    if ($('logs-autoscroll').checked) {
+      listEl.scrollTop = listEl.scrollHeight;
+    }
+  }
+
+  async function fetchActiveLogs() {
+    if (!activeLogTaskId) return;
+    const data = await api(`/api/tasks/${encodeURIComponent(activeLogTaskId)}/logs`);
+    activeLogEvents = Array.isArray(data.events) ? data.events : [];
+    renderLogEvents(data);
+    if (!data.running && logPollTimer) {
+      stopLogPolling();
+      refreshTasks().catch(() => {});
+    }
+  }
+
+  async function openLogsModal(taskId) {
+    activeLogTaskId = taskId;
+    activeLogEvents = [];
+    const t = tasks.find(x => x.id === taskId);
+    $('logs-title').textContent = `扫描与更新明细 · ${t?.name || taskId}`;
+    $('logs-mask').classList.add('show');
+    try {
+      await fetchActiveLogs();
+    } catch (err) {
+      toast(err.message, true);
+    }
+    stopLogPolling();
+    logPollTimer = setInterval(() => {
+      if ($('logs-mask').classList.contains('show') && activeLogTaskId) {
+        fetchActiveLogs().catch(() => {});
+      }
+    }, 1000);
+  }
+
+  function closeLogsModal() {
+    $('logs-mask').classList.remove('show');
+    activeLogTaskId = null;
+    stopLogPolling();
   }
 
   async function bootstrapAuth() {
@@ -868,6 +1061,18 @@
     setModalSourceType(tab.dataset.source);
   };
   $('t-ol-mode').onchange = syncModeFields;
+  $('t-ol-dirdiff').onchange = () => {
+    $('ol-dirdiff-depth-wrap').classList.toggle('hidden', !$('t-ol-dirdiff').checked);
+  };
+  $('btn-preset-excludes').onclick = () => {
+    const presets = ['更多无水印', '4ksj.net', 'HDBTHD', 'BBQDDQ', '/sample/'];
+    const cur = $('t-excludes').value.split(',').map(s => s.trim()).filter(Boolean);
+    const merged = [...cur];
+    for (const p of presets) {
+      if (!merged.some(x => x.toLowerCase() === p.toLowerCase())) merged.push(p);
+    }
+    $('t-excludes').value = merged.join(', ');
+  };
   $('t-tr-urlencode').onchange = () => { trUrlEncodeTouched = true; };
   $('t-fs-urlencode').onchange = () => { fsUrlEncodeTouched = true; };
   $('t-tr-mode').onchange = () => {
@@ -1001,21 +1206,44 @@
     }
   };
 
+  // 日志弹窗事件
+  $('btn-logs-close').onclick = closeLogsModal;
+  $('logs-mask').onclick = e => { if (e.target === $('logs-mask')) closeLogsModal(); };
+  $('btn-logs-refresh').onclick = () => fetchActiveLogs().catch(err => toast(err.message, true));
+  $('logs-kind-filters').onclick = e => {
+    const pill = e.target.closest('.pill');
+    if (!pill) return;
+    activeLogFilter = pill.dataset.lkind;
+    document.querySelectorAll('#logs-kind-filters .pill').forEach(p => {
+      p.classList.toggle('active', p === pill);
+    });
+    fetchActiveLogs().catch(() => {});
+  };
+
   // 任务列表按钮委托
   $('task-list').onclick = async e => {
     const btn = e.target.closest('button');
     if (!btn) return;
-    const { run, edit, del, toggle, copy } = btn.dataset;
-    if (run) {
+    const { run, runFull, logs, edit, del, toggle, copy } = btn.dataset;
+    if (run || runFull) {
+      const targetId = run || runFull;
+      const isFull = !!runFull;
+      if (isFull && !confirm(`确定对任务「${targetId}」执行强制全量重扫？\n（将忽略历史目录快照遍历全部子目录，并重新刷新目录时间快照）`)) {
+        return;
+      }
       btn.disabled = true;
       try {
-        await api(`/api/tasks/${encodeURIComponent(run)}/run`, { method: 'POST' });
-        toast('任务已触发');
+        const url = `/api/tasks/${encodeURIComponent(targetId)}/run${isFull ? '?full=1' : ''}`;
+        await api(url, { method: 'POST' });
+        toast(isFull ? '已启动强制全量重扫' : '任务已启动，正在打开实时明细…');
         await refreshTasks();
+        openLogsModal(targetId);
       } catch (err) {
         toast(err.message, true);
         btn.disabled = false;
       }
+    } else if (logs) {
+      openLogsModal(logs);
     } else if (toggle) {
       btn.disabled = true;
       try {

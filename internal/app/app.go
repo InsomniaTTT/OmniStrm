@@ -34,11 +34,16 @@ var (
 
 // TaskStatus 是任务的运行时状态（仅存内存）。
 type TaskStatus struct {
-	Running   bool        `json:"running"`
-	LastStart *time.Time  `json:"last_start,omitempty"`
-	LastEnd   *time.Time  `json:"last_end,omitempty"`
-	LastError string      `json:"last_error,omitempty"`
-	Stats     *strm.Stats `json:"stats,omitempty"`
+	Running      bool                 `json:"running"`
+	FullScan     bool                 `json:"full_scan,omitempty"`
+	CurrentDir   string               `json:"current_dir,omitempty"`
+	LastStart    *time.Time           `json:"last_start,omitempty"`
+	LastEnd      *time.Time           `json:"last_end,omitempty"`
+	LastError    string               `json:"last_error,omitempty"`
+	Stats        *strm.Stats          `json:"stats,omitempty"`
+	RecentEvents []strm.ActivityEvent `json:"recent_events,omitempty"`
+
+	tracker *strm.ActivityTracker
 }
 
 // App 是应用核心，供 HTTP 层调用。
@@ -57,7 +62,8 @@ type App struct {
 	sched   *cron.Cron
 	entries map[string]cron.EntryID
 
-	baselines *baselineStore // only_new 任务的持久化基线
+	baselines    *baselineStore    // only_new 任务的持久化基线
+	dirSnapshots *dirSnapshotStore // dir_diff 任务的持久化目录修改时间快照
 
 	statusMu sync.Mutex
 	status   map[string]*TaskStatus
@@ -83,6 +89,7 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 		sched:        cron.New(cron.WithSeconds()),
 		entries:      map[string]cron.EntryID{},
 		baselines:    newBaselineStore(filepath.Join(filepath.Dir(cfgPath), "baselines"), log),
+		dirSnapshots: newDirSnapshotStore(filepath.Join(filepath.Dir(cfgPath), "dir_snapshots"), log),
 		status:       map[string]*TaskStatus{},
 		ctx:          ctx,
 		cancel:       cancel,
@@ -122,14 +129,19 @@ func (a *App) applyConfig(cfg *config.Config) {
 	}
 
 	keepBaseline := make(map[string]bool)
+	keepDirSnap := make(map[string]bool)
 	keepStatus := make(map[string]bool, len(cfg.Tasks))
 	for _, t := range cfg.Tasks {
 		keepStatus[t.ID] = true
 		if t.OnlyNew {
 			keepBaseline[t.ID] = true
 		}
+		if t.DirDiff && t.EffectiveSourceType() == config.SourceOpenList {
+			keepDirSnap[t.ID] = true
+		}
 	}
 	a.baselines.Prune(keepBaseline)
+	a.dirSnapshots.Prune(keepDirSnap)
 
 	a.statusMu.Lock()
 	for id, st := range a.status {
@@ -235,6 +247,8 @@ func baselineKeyForVersion(alistCfg config.AlistConfig, t config.TaskConfig, ver
 	t.Concurrency = 0
 	t.Download.Concurrency = 0
 	t.Overwrite = false
+	t.DirDiff = false
+	t.DirDiffDepth = 0
 	t.SyncDelete = false
 	t.MinVideosForDelete = 0
 	t.HTTPAuth = nil
@@ -303,6 +317,18 @@ func baselineKeyForVersion(alistCfg config.AlistConfig, t config.TaskConfig, ver
 	videoExts := append([]string(nil), t.Exts()...)
 	sort.Strings(videoExts)
 	t.VideoExts = videoExts
+
+	if len(t.ExcludePatterns) > 0 {
+		ex := make([]string, 0, len(t.ExcludePatterns))
+		for _, p := range t.ExcludePatterns {
+			p = strings.ToLower(strings.TrimSpace(p))
+			if p != "" {
+				ex = append(ex, p)
+			}
+		}
+		sort.Strings(ex)
+		t.ExcludePatterns = ex
+	}
 
 	dlMap := t.DownloadExts()
 	dlExts := make([]string, 0, len(dlMap))
@@ -399,6 +425,9 @@ func (a *App) cloneConfigLocked() config.Config {
 		if len(t.VideoExts) > 0 {
 			t.VideoExts = append([]string(nil), t.VideoExts...)
 		}
+		if len(t.ExcludePatterns) > 0 {
+			t.ExcludePatterns = append([]string(nil), t.ExcludePatterns...)
+		}
 		if len(t.Download.OtherExt) > 0 {
 			t.Download.OtherExt = append([]string(nil), t.Download.OtherExt...)
 		}
@@ -464,10 +493,12 @@ type preparedRun struct {
 	dlClient    *http.Client
 	runner      *strm.Runner
 	status      *TaskStatus
+	tracker     *strm.ActivityTracker
+	forceFull   bool
 }
 
 // prepareTask 同步校验任务状态并原子占位 Running=true 与 wg.Add(1)，防止并发触发 TOCTOU 或与 Close 竞态。
-func (a *App) prepareTask(taskID string) (preparedRun, error) {
+func (a *App) prepareTask(taskID string, forceFull bool) (preparedRun, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.closed {
@@ -481,6 +512,7 @@ func (a *App) prepareTask(taskID string) (preparedRun, error) {
 		return preparedRun{}, fmt.Errorf("%w: %q", ErrTaskDisabled, taskID)
 	}
 
+	tracker := strm.NewActivityTracker()
 	a.statusMu.Lock()
 	st := a.status[taskID]
 	if st == nil {
@@ -493,14 +525,21 @@ func (a *App) prepareTask(taskID string) (preparedRun, error) {
 	}
 	now := time.Now()
 	st.Running = true
+	st.FullScan = forceFull
+	st.CurrentDir = ""
 	st.LastStart = &now
 	st.LastError = ""
 	st.Stats = nil
+	st.RecentEvents = nil
+	st.tracker = tracker
 	a.statusMu.Unlock()
 
 	a.wg.Add(1)
 	taskCopy := *t
 	taskCopy.HTTPAuth = t.HTTPAuth.Clone()
+	if len(t.ExcludePatterns) > 0 {
+		taskCopy.ExcludePatterns = append([]string(nil), t.ExcludePatterns...)
+	}
 	return preparedRun{
 		alistCfg:    a.cfg.Alist,
 		task:        taskCopy,
@@ -508,6 +547,8 @@ func (a *App) prepareTask(taskID string) (preparedRun, error) {
 		dlClient:    a.dlHTTPClient,
 		runner:      a.runner,
 		status:      st,
+		tracker:     tracker,
+		forceFull:   forceFull,
 	}, nil
 }
 
@@ -523,6 +564,16 @@ func (a *App) saveBaselineIfCurrent(taskID string, key uint64, entries []string)
 	return a.baselines.Save(taskID, key, entries)
 }
 
+func (a *App) saveDirSnapshotIfCurrent(taskID string, key uint64, dirs map[string]source.DirSnapEntry) error {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	cur := a.cfg.Task(taskID)
+	if cur == nil || !cur.DirDiff || cur.EffectiveSourceType() != config.SourceOpenList || dirSnapshotKey(a.cfg.Alist, *cur) != key {
+		return nil
+	}
+	return a.dirSnapshots.Save(taskID, key, dirs)
+}
+
 func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.Stats, err error) {
 	defer a.wg.Done()
 	runCtx, cancel := context.WithCancel(ctx)
@@ -530,14 +581,34 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 	stopCancel := context.AfterFunc(a.ctx, cancel)
 	defer stopCancel()
 
+	startTime := time.Now()
+	tracker := prep.tracker
 	log := a.log.With("task", prep.task.ID, "source_type", prep.task.EffectiveSourceType())
 	defer func() {
+		tracker.SetCurrentDir("")
+		elapsed := time.Since(startTime).Round(100 * time.Millisecond)
+		if err != nil {
+			tracker.Emit(strm.EventError, "", fmt.Sprintf("任务异常结束（耗时 %s）: %v", elapsed, err))
+		} else if stats != nil {
+			tracker.Emit(strm.EventInfo, "", fmt.Sprintf(
+				"任务完成（耗时 %s）：检查目录 %d，跳过未变目录 %d，有效视频 %d，新增 STRM %d，跳过已有 %d，伴生下载 %d，过滤 %d，失败 %d",
+				elapsed, stats.DirsScanned, stats.DirsSkipped, stats.Scanned, stats.Created,
+				stats.Skipped, stats.Downloaded, stats.Filtered, stats.Failed,
+			))
+		}
+
+		snap := tracker.Snapshot()
 		a.statusMu.Lock()
 		end := time.Now()
 		prep.status.Running = false
+		prep.status.CurrentDir = ""
 		prep.status.LastEnd = &end
+		prep.status.RecentEvents = snap.RecentEvents
 		if err != nil {
 			prep.status.LastError = err.Error()
+			if stats != nil {
+				prep.status.Stats = stats
+			}
 		} else {
 			prep.status.Stats = stats
 		}
@@ -546,8 +617,9 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 		if err != nil {
 			log.Error("任务失败", "err", err)
 		} else if stats != nil {
-			log.Info("任务完成", "scanned", stats.Scanned, "created", stats.Created,
-				"skipped", stats.Skipped, "deleted", stats.Deleted, "downloaded", stats.Downloaded,
+			log.Info("任务完成", "dirs_scanned", stats.DirsScanned, "dirs_skipped", stats.DirsSkipped,
+				"scanned", stats.Scanned, "created", stats.Created, "skipped", stats.Skipped,
+				"filtered", stats.Filtered, "deleted", stats.Deleted, "downloaded", stats.Downloaded,
 				"failed", stats.Failed, "baseline_skipped", stats.BaselineSkipped)
 		}
 	}()
@@ -555,6 +627,23 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 	src, err := buildSource(prep.alistClient, prep.dlClient, prep.task, log)
 	if err != nil {
 		return nil, err
+	}
+
+	var dirSnapKey uint64
+	if olSrc, ok := src.(*source.OpenListSource); ok && prep.task.DirDiff {
+		dirSnapKey = dirSnapshotKey(prep.alistCfg, prep.task)
+		if prep.forceFull {
+			olSrc.ConfigureDirDiff(nil, true)
+			tracker.Emit(strm.EventInfo, prep.task.SourceDir, "开始强制全量重扫（忽略历史目录快照并将刷新快照）")
+		} else if prevDirs, loaded := a.dirSnapshots.Load(prep.task.ID, dirSnapKey); loaded {
+			olSrc.ConfigureDirDiff(prevDirs, false)
+			tracker.Emit(strm.EventInfo, prep.task.SourceDir, fmt.Sprintf("开始目录对比增量扫描（已加载 %d 个历史目录快照，仅进入新增或修改时间变化的目录）", len(prevDirs)))
+		} else {
+			olSrc.ConfigureDirDiff(nil, false)
+			tracker.Emit(strm.EventInfo, prep.task.SourceDir, "首次建立目录对比快照：本次将扫描完整目录树，后续运行仅扫描变动目录")
+		}
+	} else {
+		tracker.Emit(strm.EventInfo, prep.task.SourceDir, "开始扫描任务")
 	}
 
 	var baseline []string
@@ -579,27 +668,45 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 				return nil, fmt.Errorf("保存基线快照失败: %w", err)
 			}
 			log.Info("已建立基线快照，后续仅处理新增/变化的文件", "files", len(entries), "videos", videos)
+			tracker.Emit(strm.EventInfo, "", fmt.Sprintf("已建立 only_new 基线快照（共 %d 个文件 / %d 部视频）", len(entries), videos))
 			return &strm.Stats{Scanned: videos}, nil
 		}
 	}
-	log.Info("任务开始", "source", prep.task.SourceDir, "target", prep.task.TargetDir, "mode", prep.task.Mode)
-	stats, entries, err := prep.runner.Run(runCtx, src, prep.task, baseline, log)
+	log.Info("任务开始", "source", prep.task.SourceDir, "target", prep.task.TargetDir, "mode", prep.task.Mode, "dir_diff", prep.task.DirDiff, "force_full", prep.forceFull)
+	res, err := prep.runner.RunWithTracker(runCtx, src, prep.task, baseline, tracker, log)
+	if res != nil {
+		stats = res.Stats
+	}
 	if err != nil {
 		return stats, err
 	}
+
+	if olSrc, ok := src.(*source.OpenListSource); ok && prep.task.DirDiff {
+		if nextDirs, ok := olSrc.BuildNextDirSnapshot(res.FailedFullIDs); ok {
+			if saveErr := a.saveDirSnapshotIfCurrent(prep.task.ID, dirSnapKey, nextDirs); saveErr != nil {
+				log.Warn("保存目录修改时间快照失败", "err", saveErr)
+			}
+		}
+	}
+
 	if prep.task.OnlyNew {
 		if stats.Failed > 0 {
 			log.Warn("任务存在失败项，基线暂不更新，失败文件将在下次运行时重试", "failed", stats.Failed)
-		} else if err := a.saveBaselineIfCurrent(prep.task.ID, key, entries); err != nil {
+		} else if err := a.saveBaselineIfCurrent(prep.task.ID, key, res.Baseline); err != nil {
 			return stats, fmt.Errorf("更新基线快照失败: %w", err)
 		}
 	}
 	return stats, nil
 }
 
-// StartTask 同步占位并异步启动一次全量任务，供 HTTP 手动触发使用。
+// StartTask 同步占位并异步启动一次任务（默认启用增量目录对比），供 HTTP 手动触发使用。
 func (a *App) StartTask(taskID string) error {
-	prep, err := a.prepareTask(taskID)
+	return a.StartTaskWithOptions(taskID, false)
+}
+
+// StartTaskWithOptions 同步占位并异步启动任务；forceFull 为 true 时忽略历史目录对比快照强制全量重扫。
+func (a *App) StartTaskWithOptions(taskID string, forceFull bool) error {
+	prep, err := a.prepareTask(taskID, forceFull)
 	if err != nil {
 		return err
 	}
@@ -611,27 +718,106 @@ func (a *App) StartTask(taskID string) error {
 	return nil
 }
 
-// RunTask 同步执行一次全量任务；同一任务并发执行会被拒绝。
+// RunTask 同步执行一次任务；同一任务并发执行会被拒绝。
 func (a *App) RunTask(ctx context.Context, taskID string) (*strm.Stats, error) {
+	return a.RunTaskWithOptions(ctx, taskID, false)
+}
+
+// RunTaskWithOptions 同步执行一次任务，可选强制全量扫描。
+func (a *App) RunTaskWithOptions(ctx context.Context, taskID string, forceFull bool) (*strm.Stats, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	prep, err := a.prepareTask(taskID)
+	prep, err := a.prepareTask(taskID, forceFull)
 	if err != nil {
 		return nil, err
 	}
 	return a.executeTask(ctx, prep)
 }
 
-// Statuses 返回全部任务状态。
+// Statuses 返回全部任务状态（运行中任务自动注入实时进度与最新变更事件摘要）。
 func (a *App) Statuses() map[string]TaskStatus {
 	a.statusMu.Lock()
-	defer a.statusMu.Unlock()
-	out := make(map[string]TaskStatus, len(a.status))
+	raw := make(map[string]TaskStatus, len(a.status))
 	for k, v := range a.status {
-		out[k] = *v
+		cp := *v
+		if len(v.RecentEvents) > 0 {
+			cp.RecentEvents = append([]strm.ActivityEvent(nil), v.RecentEvents...)
+		}
+		raw[k] = cp
 	}
-	return out
+	a.statusMu.Unlock()
+
+	for k, cp := range raw {
+		if cp.Running && cp.tracker != nil {
+			live := cp.tracker.Snapshot()
+			cp.CurrentDir = live.CurrentDir
+			statsCopy := live.Stats
+			cp.Stats = &statsCopy
+			cp.RecentEvents = live.RecentEvents
+			raw[k] = cp
+		}
+	}
+	return raw
+}
+
+// TaskLogsSnapshot 描述任务实时/最近一次运行的详细事件日志视图。
+type TaskLogsSnapshot struct {
+	TaskID     string               `json:"task_id"`
+	Running    bool                 `json:"running"`
+	FullScan   bool                 `json:"full_scan,omitempty"`
+	CurrentDir string               `json:"current_dir,omitempty"`
+	LastStart  *time.Time           `json:"last_start,omitempty"`
+	LastEnd    *time.Time           `json:"last_end,omitempty"`
+	LastError  string               `json:"last_error,omitempty"`
+	Stats      *strm.Stats          `json:"stats,omitempty"`
+	Events     []strm.ActivityEvent `json:"events"`
+}
+
+// TaskLogs 返回指定任务在 afterSeq 之后的实时扫描与更新事件列表。
+func (a *App) TaskLogs(taskID string, afterSeq int64) (*TaskLogsSnapshot, error) {
+	a.mu.RLock()
+	exists := a.cfg.Task(taskID) != nil
+	a.mu.RUnlock()
+	if !exists {
+		return nil, fmt.Errorf("%w: %q", ErrTaskNotFound, taskID)
+	}
+
+	a.statusMu.Lock()
+	st := a.status[taskID]
+	if st == nil {
+		a.statusMu.Unlock()
+		return &TaskLogsSnapshot{TaskID: taskID, Events: []strm.ActivityEvent{}}, nil
+	}
+	running := st.Running
+	fullScan := st.FullScan
+	lastStart := st.LastStart
+	lastEnd := st.LastEnd
+	lastErr := st.LastError
+	savedStats := st.Stats
+	tracker := st.tracker
+	a.statusMu.Unlock()
+
+	out := &TaskLogsSnapshot{
+		TaskID:    taskID,
+		Running:   running,
+		FullScan:  fullScan,
+		LastStart: lastStart,
+		LastEnd:   lastEnd,
+		LastError: lastErr,
+		Stats:     savedStats,
+		Events:    []strm.ActivityEvent{},
+	}
+	if tracker != nil {
+		evs, curDir, liveStats := tracker.EventsAfter(afterSeq)
+		out.Events = evs
+		if running {
+			out.CurrentDir = curDir
+			sc := liveStats
+			out.Stats = &sc
+		}
+	}
+	return out, nil
 }
 
 // SourceTestRequest 描述统一源连通性测试请求参数。

@@ -26,6 +26,26 @@ type MediaItem struct {
 	Sign string
 }
 
+// DirSnapEntry 记录单个目录的修改时间快照与上次扫描是否存在本地输出目录。
+type DirSnapEntry struct {
+	Modified    string `json:"modified"`
+	HasLocalDir bool   `json:"has_local_dir"`
+}
+
+// WalkObserver 接收数据源遍历过程中的实时进度与剪枝事件（可选）。
+type WalkObserver interface {
+	OnDirEnter(dir string)
+	OnDirChanged(relDir, reason string)
+	OnDirSkipped(relDir, fullDir, modified string)
+	OnDirError(dir string, err error)
+	OnExcludedDir(relDir, pattern string)
+}
+
+// ObservableSource 是支持注入遍历进度观察器的数据源可选接口。
+type ObservableSource interface {
+	SetWalkObserver(obs WalkObserver)
+}
+
 // Source 定义统一的数据源行为，供 strm.Runner 并发执行并复用全部安全护栏。
 type Source interface {
 	// HealthCheck 在正式扫描前执行前置安全校验（如 API 鉴权、目录树存在非空、挂载哨兵文件）。

@@ -40,6 +40,83 @@ func SkipLocalFSName(name string) bool {
 	return baseSkipNames[lower] || nasSkipNames[lower] || strings.HasPrefix(name, "._")
 }
 
+// MatchExclude 判断条目名称或相对路径是否命中任一排除规则（不区分大小写）。
+// 支持三种写法：
+//  1. 含 * ? [ 通配符时按 path.Match 匹配文件名、完整相对路径或任一路径段；
+//  2. 以 "/" 包裹（如 "/sample/"）时精确匹配任一路径段名称；
+//  3. 普通文本按子串包含匹配文件名或相对路径（如 "更多无水印"、"4ksj.net"）。
+func MatchExclude(relPath, entryName string, patterns []string) (string, bool) {
+	if len(patterns) == 0 {
+		return "", false
+	}
+	lowName := strings.ToLower(entryName)
+	lowRel := strings.ToLower(strings.Trim(strings.ReplaceAll(relPath, "\\", "/"), "/"))
+	var segs []string
+	if lowRel != "" {
+		segs = strings.Split(lowRel, "/")
+	}
+
+	for _, raw := range patterns {
+		pat := strings.ToLower(strings.TrimSpace(raw))
+		if pat == "" {
+			continue
+		}
+		if len(pat) > 2 && strings.HasPrefix(pat, "/") && strings.HasSuffix(pat, "/") {
+			segTarget := strings.Trim(pat, "/")
+			if lowName == segTarget {
+				return raw, true
+			}
+			for _, seg := range segs {
+				if seg == segTarget {
+					return raw, true
+				}
+			}
+			continue
+		}
+		if strings.ContainsAny(pat, "*?[") {
+			if ok, err := path.Match(pat, lowName); err == nil && ok {
+				return raw, true
+			}
+			if lowRel != "" {
+				if ok, err := path.Match(pat, lowRel); err == nil && ok {
+					return raw, true
+				}
+				for _, seg := range segs {
+					if ok, err := path.Match(pat, seg); err == nil && ok {
+						return raw, true
+					}
+				}
+			}
+			continue
+		}
+		if strings.Contains(lowName, pat) || (lowRel != "" && strings.Contains(lowRel, pat)) {
+			return raw, true
+		}
+	}
+	return "", false
+}
+
+// FormatSizeMB 将字节数格式化为易读的体积文本。
+func FormatSizeMB(size int64) string {
+	if size < 0 {
+		return "未知大小"
+	}
+	const (
+		mb = 1024 * 1024
+		gb = 1024 * mb
+	)
+	if size >= gb {
+		return fmt.Sprintf("%.2f GB", float64(size)/float64(gb))
+	}
+	if size >= mb {
+		return fmt.Sprintf("%.1f MB", float64(size)/float64(mb))
+	}
+	if size >= 1024 {
+		return fmt.Sprintf("%.1f KB", float64(size)/1024.0)
+	}
+	return fmt.Sprintf("%d B", size)
+}
+
 // InvalidEntryName 判断目录条目名是否非法（空串、"."、".." 或含路径分隔符）。
 func InvalidEntryName(name string) bool {
 	return name == "" || name == "." || name == ".." || strings.ContainsAny(name, "/\\")
