@@ -151,14 +151,19 @@ func TestSubtitleAutoNewAndBackfillOldResources(t *testing.T) {
 	targetDir := t.TempDir()
 
 	// 预先在本地放置 2 部存量旧 .strm（1 部能找到字幕 OldHit，1 部冷门无字幕 NoSubObscure）
+	// 以及 1 个蓝光原盘 BDMV/STREAM/00371.strm 碎片（必须自动跳过，不发 Range 也不下字幕）
 	oldHitDir := filepath.Join(targetDir, "OldHit (2022)")
 	oldMissDir := filepath.Join(targetDir, "NoSubObscure (1999)")
+	bdmvDir := filepath.Join(targetDir, "Fast.and.Furious.BluRay", "BDMV", "STREAM")
 	_ = os.MkdirAll(oldHitDir, 0o755)
 	_ = os.MkdirAll(oldMissDir, 0o755)
+	_ = os.MkdirAll(bdmvDir, 0o755)
 	oldHitStrm := filepath.Join(oldHitDir, "OldHit.2022.1080p.strm")
 	oldMissStrm := filepath.Join(oldMissDir, "NoSubObscure.1999.strm")
+	bdmvStrm := filepath.Join(bdmvDir, "00371.strm")
 	_ = os.WriteFile(oldHitStrm, []byte(srv.URL+"/video/OldHit.2022.1080p.mkv"), 0o644)
 	_ = os.WriteFile(oldMissStrm, []byte(srv.URL+"/video/NoSubObscure.1999.mkv"), 0o644)
+	_ = os.WriteFile(bdmvStrm, []byte(srv.URL+"/video/00371.m2ts"), 0o644)
 
 	// 本次扫描同时发现 2 部新片：NewNoSub（无伴生字幕，需自动在线下载）与 NewWithCompanion（已有网盘自带 .srt，不应浪费请求在线下载）
 	companionText := strings.Repeat("1\n00:01:00,000 --> 00:01:03,000\n网盘自带伴生中文字幕\n\n", 10)

@@ -85,9 +85,12 @@ func (r *Runner) fetchSubtitlesForNewVideos(
 		return items[i].relStrm < items[j].relStrm
 	})
 
-	// 先过滤掉伴生下载已经落盘了 115 原有外挂字幕的条目（纯本地磁盘检查）
+	// 先过滤掉蓝光/DVD 原盘碎片目录以及伴生下载已落盘外挂字幕的条目（纯本地磁盘检查）
 	need := make([]pendingSubItem, 0, len(items))
 	for _, it := range items {
+		if isDiscStreamPath(it.relStrm) {
+			continue
+		}
 		if !subtitle.HasLocalSubtitle(it.localStrm) {
 			need = append(need, it)
 		}
@@ -116,14 +119,15 @@ func (r *Runner) fetchSubtitlesForNewVideos(
 		probeTarget := rt.rewriteInternalAlistURL(task, streamTarget)
 
 		res, err := fetcher.FetchBest(ctx, subtitle.FetchRequest{
-			LocalStrmPath: it.localStrm,
-			StreamTarget:  probeTarget,
-			VideoName:     it.videoName,
-			KnownSize:     it.knownSize,
-			Prefer:        prefer,
-			UserAgent:     ua,
-			HTTPAuth:      task.HTTPAuth,
-			AssrtToken:    rt.GlobalCfg.AssrtToken,
+			LocalStrmPath:     it.localStrm,
+			StreamTarget:      probeTarget,
+			VideoName:         it.videoName,
+			KnownSize:         it.knownSize,
+			MinVideoSizeBytes: task.MinVideoSizeBytes(),
+			Prefer:            prefer,
+			UserAgent:         ua,
+			HTTPAuth:          task.HTTPAuth,
+			AssrtToken:        rt.GlobalCfg.AssrtToken,
 		})
 		if err != nil {
 			log.Warn("新片在线字幕检索异常", "strm", it.relStrm, "err", err)
@@ -185,6 +189,7 @@ func (r *Runner) BackfillSubtitles(
 	var missing []pendingSubItem
 	totalStrm := 0
 	alreadyHaveSub := 0
+	discSkipped := 0
 	cooldownSkipped := 0
 	retryDays := task.AutoSubtitle.EffectiveRetryDays()
 
@@ -211,6 +216,10 @@ func (r *Runner) BackfillSubtitles(
 		}
 
 		totalStrm++
+		if isDiscStreamPath(relSlash) {
+			discSkipped++
+			return nil
+		}
 		if subtitle.HasLocalSubtitle(p) {
 			alreadyHaveSub++
 			return nil
@@ -237,13 +246,17 @@ func (r *Runner) BackfillSubtitles(
 	standalone := stats.Scanned == 0 && stats.DirsScanned == 0
 	if standalone {
 		stats.Scanned = totalStrm
-		stats.Skipped = alreadyHaveSub + cooldownSkipped
+		stats.Skipped = alreadyHaveSub + discSkipped + cooldownSkipped
 		tracker.SetStats(*stats)
 	}
 
+	discNote := ""
+	if discSkipped > 0 {
+		discNote = fmt.Sprintf("，跳过蓝光/DVD 原盘碎片 %d 个", discSkipped)
+	}
 	if len(missing) == 0 {
 		if totalStrm > 0 {
-			msg := fmt.Sprintf("本地共 %d 部 STRM：已有外挂字幕 %d 部", totalStrm, alreadyHaveSub)
+			msg := fmt.Sprintf("本地共 %d 部 STRM：已有外挂字幕 %d 部%s", totalStrm, alreadyHaveSub, discNote)
 			if cooldownSkipped > 0 {
 				msg += fmt.Sprintf("，%d 部近期未找到字幕处于 %d 天冷却期（无需重复请求 115）", cooldownSkipped, retryDays)
 			}
@@ -259,8 +272,8 @@ func (r *Runner) BackfillSubtitles(
 		cappedNote = fmt.Sprintf("（本次常规运行渐进补全前 %d 部，其余将在后续运行或点击「补全字幕」时继续）", opts.MaxAttempts)
 	}
 	tracker.Emit(EventInfo, "", fmt.Sprintf(
-		"存量字幕盘点：共 %d 部 STRM，已有字幕 %d 部，冷却跳过 %d 部，待补全 %d 部%s",
-		totalStrm, alreadyHaveSub, cooldownSkipped, len(missing), cappedNote,
+		"存量字幕盘点：共 %d 部 STRM，已有字幕 %d 部%s，冷却跳过 %d 部，待补全 %d 部%s",
+		totalStrm, alreadyHaveSub, discNote, cooldownSkipped, len(missing), cappedNote,
 	))
 
 	fetcher := rt.buildFetcher()
@@ -286,13 +299,14 @@ func (r *Runner) BackfillSubtitles(
 		probeTarget := rt.rewriteInternalAlistURL(task, streamTarget)
 
 		res, err := fetcher.FetchBest(ctx, subtitle.FetchRequest{
-			LocalStrmPath: it.localStrm,
-			StreamTarget:  probeTarget,
-			VideoName:     videoName,
-			Prefer:        prefer,
-			UserAgent:     ua,
-			HTTPAuth:      task.HTTPAuth,
-			AssrtToken:    rt.GlobalCfg.AssrtToken,
+			LocalStrmPath:     it.localStrm,
+			StreamTarget:      probeTarget,
+			VideoName:         videoName,
+			MinVideoSizeBytes: task.MinVideoSizeBytes(),
+			Prefer:            prefer,
+			UserAgent:         ua,
+			HTTPAuth:          task.HTTPAuth,
+			AssrtToken:        rt.GlobalCfg.AssrtToken,
 		})
 		if err != nil {
 			log.Warn("存量资源字幕检索异常", "strm", it.relStrm, "err", err)
@@ -317,6 +331,13 @@ func (r *Runner) BackfillSubtitles(
 		log.Info("存量资源补全中文字幕成功", "sub", subRel, "provider", res.Provider, "score", res.Score)
 	}
 	return nil
+}
+
+// isDiscStreamPath 判断相对路径是否属于蓝光 BDMV/STREAM 或 DVD VIDEO_TS 原盘零碎流目录。
+// 原盘通常已内封 PGS/VOBSUB 字幕，且无缝分支会拆出几十个纯数字 m2ts 片段，跳过可避免浪费 115 请求与纯数字文件名误配。
+func isDiscStreamPath(relSlash string) bool {
+	low := "/" + strings.ToLower(strings.TrimLeft(relSlash, "/"))
+	return strings.Contains(low, "/bdmv/stream/") || strings.Contains(low, "/video_ts/")
 }
 
 func readStrmTarget(localStrmPath string) string {

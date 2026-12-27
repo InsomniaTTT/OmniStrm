@@ -22,14 +22,15 @@ var localSubExts = map[string]bool{
 
 // FetchRequest 描述单部视频（或单个 .strm 条目）的在线中文字幕匹配请求。
 type FetchRequest struct {
-	LocalStrmPath string                 // 本地 .strm（或视频）绝对路径，字幕将写入同目录下同名前缀
-	StreamTarget  string                 // .strm 指向的目标（http(s):// 直链或本地视频路径）
-	VideoName     string                 // 原始视频文件名（如 Movie.2024.2160p.mkv）；留空时取 LocalStrmPath 文件名
-	KnownSize     int64                  // 已知视频体积（字节）；未知传 0，HTTP Range 会自动解析真实体积
-	Prefer        string                 // 语言偏好：bilingual（默认）| simplified | traditional
-	UserAgent     string                 // 访问 115/OpenList 直链所用 UA
-	HTTPAuth      *config.HTTPAuthConfig // 可选 HTTP 鉴权
-	AssrtToken    string                 // 可选 Assrt API Token（留空仅使用免配置迅雷源）
+	LocalStrmPath     string                 // 本地 .strm（或视频）绝对路径，字幕将写入同目录下同名前缀
+	StreamTarget      string                 // .strm 指向的目标（http(s):// 直链或本地视频路径）
+	VideoName         string                 // 原始视频文件名（如 Movie.2024.2160p.mkv）；留空时取 LocalStrmPath 文件名
+	KnownSize         int64                  // 已知视频体积（字节）；未知传 0，HTTP Range 会自动解析真实体积
+	MinVideoSizeBytes int64                  // 最小视频体积过滤阈值（字节）；发现实际体积小于此值则跳过搜字幕
+	Prefer            string                 // 语言偏好：bilingual（默认）| simplified | traditional
+	UserAgent         string                 // 访问 115/OpenList 直链所用 UA
+	HTTPAuth          *config.HTTPAuthConfig // 可选 HTTP 鉴权
+	AssrtToken        string                 // 可选 Assrt API Token（留空仅使用免配置迅雷源）
 }
 
 // FetchResult 返回成功匹配并落盘的字幕详情，供统计与 WebUI 实时明细展示。
@@ -169,6 +170,17 @@ func (f *Fetcher) FetchBest(ctx context.Context, req FetchRequest) (*FetchResult
 		}
 	}
 
+	// 1.5 体积护栏：若实际视频体积低于任务的最小正片体积阈值，直接跳过不搜字幕（防止旧版遗留广告/样片误配）
+	if req.MinVideoSizeBytes > 0 && videoSize > 0 && videoSize < req.MinVideoSizeBytes {
+		return nil, nil
+	}
+
+	// 纯数字无意义文件名（如 00371.m2ts）禁止模糊文件名检索，必须存在 60KB CID 且仅允许 CID 精确命中
+	numericOnly := isNumericOnlyStem(videoName)
+	if numericOnly && cid == "" {
+		return nil, nil
+	}
+
 	// 2. 检索迅雷特征码/文件名候选，按多维评分降序择优并逐个做正文解码与行数/时间轴校验
 	var searchErrs []string
 	thunderCands, tErr := f.thunder.Search(ctx, cid, videoName)
@@ -176,12 +188,15 @@ func (f *Fetcher) FetchBest(ctx context.Context, req FetchRequest) (*FetchResult
 		searchErrs = append(searchErrs, "迅雷: "+tErr.Error())
 	}
 	rankedThunder := RankCandidates(videoName, videoSize, prefer, thunderCands)
+	if numericOnly {
+		rankedThunder = filterStrictCIDMatches(rankedThunder)
+	}
 	if res, err := f.tryCandidates(ctx, req, rankedThunder, videoName, videoSize, prefer, cid != "", 4); err != nil || res != nil {
 		return res, err
 	}
 
-	// 3. 若迅雷未命中合格中文字幕且配置了 Assrt Token，自动启用 Assrt 二级兜底检索（含 ZIP 解压选集）
-	if strings.TrimSpace(req.AssrtToken) != "" {
+	// 3. 若迅雷未命中合格中文字幕且配置了 Assrt Token，自动启用 Assrt 二级兜底检索（含 ZIP 解压选集；纯数字名不查 Assrt）
+	if !numericOnly && strings.TrimSpace(req.AssrtToken) != "" {
 		assrtCands, aErr := f.assrt.Search(ctx, req.AssrtToken, videoName)
 		if aErr != nil {
 			searchErrs = append(searchErrs, "Assrt: "+aErr.Error())
@@ -335,6 +350,29 @@ func matchesVideoStem(lowSubStem, lowVideoBase string) bool {
 		}
 	}
 	return false
+}
+
+func isNumericOnlyStem(videoName string) bool {
+	stem := strings.TrimSpace(strings.TrimSuffix(filepath.Base(videoName), filepath.Ext(videoName)))
+	if stem == "" {
+		return false
+	}
+	for i := 0; i < len(stem); i++ {
+		if stem[i] < '0' || stem[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func filterStrictCIDMatches(cands []Candidate) []Candidate {
+	out := make([]Candidate, 0, len(cands))
+	for _, c := range cands {
+		if c.CIDMatch {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 func writeSubtitleAtomic(target string, data []byte) error {
