@@ -49,6 +49,8 @@
     dir_skip: { label: '未变跳过', cls: 'gray' },
     created: { label: '新增 STRM', cls: 'green' },
     downloaded: { label: '伴生下载', cls: 'src-openlist' },
+    sub_fetched: { label: '在线中字', cls: 'green' },
+    sub_miss: { label: '未命中字幕', cls: 'gray' },
     filtered: { label: '已过滤', cls: 'amber' },
     deleted: { label: '同步删除', cls: 'red' },
     error: { label: '异常', cls: 'red' },
@@ -194,6 +196,9 @@
     $('alist-ua').value = config.alist?.user_agent || '';
     $('alist-wait').value = config.alist?.wait_time ?? 0;
 
+    $('sub-assrt-token').value = config.subtitle?.assrt_token || '';
+    $('sub-wait-ms').value = config.subtitle?.wait_ms || 1500;
+
     $('server-listen').value = config.server?.listen || ':8080';
   }
 
@@ -323,15 +328,18 @@
       const s = t.stats || {};
       let statusHTML = '<span class="status-line">尚未运行</span>';
       if (t.running) {
-        const modeText = t.full_scan ? '强制全量重扫中…' : (t.dir_diff ? '目录对比增量扫描中…' : '正在扫描并生成…');
+        const modeText = t.sub_backfill
+          ? '存量中文字幕补全中…'
+          : (t.full_scan ? '强制全量重扫中…' : (t.dir_diff ? '目录对比增量扫描中…' : '正在扫描并生成…'));
         statusHTML = `<span class="status-line is-running">
           <span class="spinner"></span>
           <strong>${esc(modeText)}</strong>
           ${s.dirs_scanned ? `<span class="stat-pill">已检目录 ${s.dirs_scanned}</span>` : ''}
           ${s.dirs_skipped ? `<span class="stat-pill ok">未变跳过 ${s.dirs_skipped}</span>` : ''}
           <span class="stat-pill">视频 ${s.scanned ?? 0}</span>
-          <span class="stat-pill ${s.created ? 'ok' : ''}">新增 ${s.created ?? 0}</span>
+          ${!t.sub_backfill ? `<span class="stat-pill ${s.created ? 'ok' : ''}">新增 ${s.created ?? 0}</span>` : ''}
           ${s.downloaded ? `<span class="stat-pill">伴生 ${s.downloaded}</span>` : ''}
+          ${(s.sub_downloaded || t.sub_backfill) ? `<span class="stat-pill ${s.sub_downloaded ? 'ok' : ''}">在线中字 ${s.sub_downloaded ?? 0}</span>` : ''}
           ${s.filtered ? `<span class="stat-pill warn">过滤 ${s.filtered}</span>` : ''}
           ${s.failed ? `<span class="stat-pill err">失败 ${s.failed}</span>` : ''}
         </span>`;
@@ -344,6 +352,7 @@
           <span class="stat-pill">扫描 ${s.scanned ?? 0}</span>
           <span class="stat-pill ${s.created ? 'ok' : ''}">新增 ${s.created ?? 0}</span>
           <span class="stat-pill">跳过 ${s.skipped ?? 0}</span>
+          ${s.sub_downloaded ? `<span class="stat-pill ok">在线中字 ${s.sub_downloaded}</span>` : ''}
           ${s.filtered ? `<span class="stat-pill warn">过滤 ${s.filtered}</span>` : ''}
           ${s.deleted ? `<span class="stat-pill">删除 ${s.deleted}</span>` : ''}
           ${s.downloaded ? `<span class="stat-pill">伴生 ${s.downloaded}</span>` : ''}
@@ -410,6 +419,7 @@
           ${t.sync_delete ? '<span class="badge gray">同步删除</span>' : ''}
           ${t.overwrite ? '<span class="badge gray">覆盖</span>' : ''}
           ${t.download?.enable ? '<span class="badge gray">伴生本地化</span>' : ''}
+          ${t.auto_subtitle?.enable ? `<span class="badge green">自动中字${t.auto_subtitle.backfill ? '+存量补全' : ''}</span>` : ''}
         </div>
         <div class="task-paths">
           <div>源目录：<code>${esc(t.source_dir)}</code></div>
@@ -422,6 +432,7 @@
           <div class="task-actions">
             <button type="button" class="btn ghost sm" data-run="${esc(t.id)}" ${t.running || t.enabled === false ? 'disabled' : ''}>${runBtnLabel}</button>
             ${fullRunBtn}
+            <button type="button" class="btn ghost sm" data-subfill="${esc(t.id)}" title="盘点本地无字幕 STRM 并在线匹配中文字幕（按住 Shift 点击可忽略冷却缓存强制重试）" ${t.running || t.enabled === false ? 'disabled' : ''}>补全字幕</button>
             <button type="button" class="btn ghost sm" data-logs="${esc(t.id)}">更新明细</button>
             <button type="button" class="btn ghost sm" data-toggle="${esc(t.id)}">${t.enabled === false ? '启用' : '禁用'}</button>
             <button type="button" class="btn ghost sm" data-edit="${esc(t.id)}">编辑</button>
@@ -511,6 +522,13 @@
     $('t-dl-other').value = (dl.other_ext || []).join(', ');
     $('t-dl-concurrency').value = dl.concurrency || 5;
 
+    const asub = task?.auto_subtitle || {};
+    $('t-autosub-enable').checked = !!asub.enable;
+    $('autosub-field').classList.toggle('hidden', !asub.enable);
+    $('t-autosub-backfill').checked = !!asub.backfill;
+    $('t-autosub-prefer').value = asub.prefer || 'bilingual';
+    $('t-autosub-retrydays').value = asub.retry_days || 7;
+
     const srcType = task?.source_type || 'openlist';
     // 填充各数据源表单值（未激活页给友好默认值）
     $('t-ol-source').value = srcType === 'openlist' ? (task?.source_dir || '') : '';
@@ -591,6 +609,12 @@
         nfo: $('t-dl-nfo').checked,
         other_ext: $('t-dl-other').value.split(',').map(s => s.trim()).filter(Boolean),
         concurrency: parseInt($('t-dl-concurrency').value, 10) || 5,
+      },
+      auto_subtitle: {
+        enable: $('t-autosub-enable').checked,
+        backfill: $('t-autosub-enable').checked ? $('t-autosub-backfill').checked : false,
+        prefer: $('t-autosub-prefer').value || 'bilingual',
+        retry_days: Math.max(1, parseInt($('t-autosub-retrydays').value, 10) || 7),
       },
     };
 
@@ -683,7 +707,10 @@
   function matchLogFilter(ev) {
     if (activeLogFilter === 'all') return true;
     if (activeLogFilter === 'changes') {
-      return ev.kind === 'created' || ev.kind === 'downloaded' || ev.kind === 'deleted';
+      return ev.kind === 'created' || ev.kind === 'downloaded' || ev.kind === 'sub_fetched' || ev.kind === 'deleted';
+    }
+    if (activeLogFilter === 'subtitles') {
+      return ev.kind === 'sub_fetched' || ev.kind === 'sub_miss';
     }
     return ev.kind === activeLogFilter;
   }
@@ -691,7 +718,9 @@
   function renderLogEvents(data) {
     const badge = $('logs-status-badge');
     if (data.running) {
-      badge.textContent = data.full_scan ? '正在强制全量重扫' : '正在增量扫描';
+      badge.textContent = data.sub_backfill
+        ? '正在补全存量中文字幕'
+        : (data.full_scan ? '正在强制全量重扫' : '正在增量扫描');
       badge.className = 'badge green';
     } else if (data.last_error) {
       badge.textContent = '上次运行异常';
@@ -720,6 +749,7 @@
       <span class="stat-pill ok">新增 STRM ${s.created ?? 0}</span>
       <span class="stat-pill">跳过已有 ${s.skipped ?? 0}</span>
       <span class="stat-pill">伴生下载 ${s.downloaded ?? 0}</span>
+      <span class="stat-pill ${s.sub_downloaded ? 'ok' : ''}">在线中字 ${s.sub_downloaded ?? 0}</span>
       <span class="stat-pill warn">过滤广告/小片 ${s.filtered ?? 0}</span>
       ${s.deleted ? `<span class="stat-pill err">同步删除 ${s.deleted}</span>` : ''}
       ${s.failed ? `<span class="stat-pill err">失败 ${s.failed}</span>` : ''}
@@ -974,6 +1004,10 @@
           user_agent: $('alist-ua').value.trim(),
           wait_time: parseInt($('alist-wait').value, 10) || 0,
         };
+        next.subtitle = {
+          assrt_token: $('sub-assrt-token').value.trim(),
+          wait_ms: Math.max(0, parseInt($('sub-wait-ms').value, 10) || 1500),
+        };
       });
       toast('全局配置已保存并热加载');
     } catch (e) {
@@ -1109,6 +1143,9 @@
   $('t-dl-enable').onchange = () => {
     $('dl-field').classList.toggle('hidden', !$('t-dl-enable').checked);
   };
+  $('t-autosub-enable').onchange = () => {
+    $('autosub-field').classList.toggle('hidden', !$('t-autosub-enable').checked);
+  };
 
   $('btn-test-task-source').onclick = async () => {
     const msg = $('task-source-test-msg');
@@ -1224,7 +1261,7 @@
   $('task-list').onclick = async e => {
     const btn = e.target.closest('button');
     if (!btn) return;
-    const { run, runFull, logs, edit, del, toggle, copy } = btn.dataset;
+    const { run, runFull, subfill, logs, edit, del, toggle, copy } = btn.dataset;
     if (run || runFull) {
       const targetId = run || runFull;
       const isFull = !!runFull;
@@ -1238,6 +1275,22 @@
         toast(isFull ? '已启动强制全量重扫' : '任务已启动，正在打开实时明细…');
         await refreshTasks();
         openLogsModal(targetId);
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+    } else if (subfill) {
+      const force = !!e.shiftKey;
+      if (force && !confirm(`确定对任务「${subfill}」忽略冷却缓存，强制重试全部无字幕存量资源？`)) {
+        return;
+      }
+      btn.disabled = true;
+      try {
+        const url = `/api/tasks/${encodeURIComponent(subfill)}/subtitles${force ? '?force=1' : ''}`;
+        await api(url, { method: 'POST' });
+        toast(force ? '已启动强制全量字幕重试…' : '已启动存量中文字幕补全，正在打开实时明细…');
+        await refreshTasks();
+        openLogsModal(subfill);
       } catch (err) {
         toast(err.message, true);
         btn.disabled = false;

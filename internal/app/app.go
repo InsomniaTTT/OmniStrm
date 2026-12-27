@@ -36,6 +36,7 @@ var (
 type TaskStatus struct {
 	Running      bool                 `json:"running"`
 	FullScan     bool                 `json:"full_scan,omitempty"`
+	SubBackfill  bool                 `json:"sub_backfill,omitempty"`
 	CurrentDir   string               `json:"current_dir,omitempty"`
 	LastStart    *time.Time           `json:"last_start,omitempty"`
 	LastEnd      *time.Time           `json:"last_end,omitempty"`
@@ -51,11 +52,13 @@ type App struct {
 	cfgPath string
 	log     *slog.Logger
 
-	mu           sync.RWMutex
-	cfg          *config.Config
-	alistClient  *alist.Client
-	dlHTTPClient *http.Client
-	runner       *strm.Runner
+	mu             sync.RWMutex
+	cfg            *config.Config
+	alistClient    *alist.Client
+	dlHTTPClient   *http.Client
+	subRangeClient *http.Client
+	subAPIClient   *http.Client
+	runner         *strm.Runner
 
 	updateMu sync.Mutex // 串行化配置更新（落盘 + 热加载），防止并发 PUT 导致磁盘与内存配置不一致
 
@@ -64,6 +67,7 @@ type App struct {
 
 	baselines    *baselineStore    // only_new 任务的持久化基线
 	dirSnapshots *dirSnapshotStore // dir_diff 任务的持久化目录修改时间快照
+	subMisses    *subMissStore     // 在线字幕检索未命中条目的冷却缓存
 
 	statusMu sync.Mutex
 	status   map[string]*TaskStatus
@@ -82,17 +86,20 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	a := &App{
-		cfgPath:      cfgPath,
-		log:          log,
-		dlHTTPClient: source.NewHTTPClient(10 * time.Minute),
-		runner:       strm.New(),
-		sched:        cron.New(cron.WithSeconds()),
-		entries:      map[string]cron.EntryID{},
-		baselines:    newBaselineStore(filepath.Join(filepath.Dir(cfgPath), "baselines"), log),
-		dirSnapshots: newDirSnapshotStore(filepath.Join(filepath.Dir(cfgPath), "dir_snapshots"), log),
-		status:       map[string]*TaskStatus{},
-		ctx:          ctx,
-		cancel:       cancel,
+		cfgPath:        cfgPath,
+		log:            log,
+		dlHTTPClient:   source.NewHTTPClient(10 * time.Minute),
+		subRangeClient: source.NewHTTPClient(45 * time.Second),
+		subAPIClient:   source.NewHTTPClient(25 * time.Second),
+		runner:         strm.New(),
+		sched:          cron.New(cron.WithSeconds()),
+		entries:        map[string]cron.EntryID{},
+		baselines:      newBaselineStore(filepath.Join(filepath.Dir(cfgPath), "baselines"), log),
+		dirSnapshots:   newDirSnapshotStore(filepath.Join(filepath.Dir(cfgPath), "dir_snapshots"), log),
+		subMisses:      newSubMissStore(filepath.Join(filepath.Dir(cfgPath), "sub_cache"), log),
+		status:         map[string]*TaskStatus{},
+		ctx:            ctx,
+		cancel:         cancel,
 	}
 	a.applyConfig(cfg)
 	a.sched.Start()
@@ -142,6 +149,7 @@ func (a *App) applyConfig(cfg *config.Config) {
 	}
 	a.baselines.Prune(keepBaseline)
 	a.dirSnapshots.Prune(keepDirSnap)
+	a.subMisses.Prune(keepStatus)
 
 	a.statusMu.Lock()
 	for id, st := range a.status {
@@ -254,6 +262,7 @@ func baselineKeyForVersion(alistCfg config.AlistConfig, t config.TaskConfig, ver
 	t.HTTPAuth = nil
 	t.SentinelFile = ""
 	t.SkipSymlinks = nil
+	t.AutoSubtitle = config.AutoSubtitleConfig{}
 	alistCfg.WaitTime = 0
 	alistCfg.Token = ""
 	alistCfg.UserAgent = ""
@@ -488,6 +497,7 @@ func (a *App) NextRuns() map[string]time.Time {
 
 type preparedRun struct {
 	alistCfg    config.AlistConfig
+	subCfg      config.SubtitleGlobalConfig
 	task        config.TaskConfig
 	alistClient *alist.Client
 	dlClient    *http.Client
@@ -495,10 +505,16 @@ type preparedRun struct {
 	status      *TaskStatus
 	tracker     *strm.ActivityTracker
 	forceFull   bool
+	subOnly     bool
+	forceRetry  bool
 }
 
 // prepareTask 同步校验任务状态并原子占位 Running=true 与 wg.Add(1)，防止并发触发 TOCTOU 或与 Close 竞态。
 func (a *App) prepareTask(taskID string, forceFull bool) (preparedRun, error) {
+	return a.prepareTaskInternal(taskID, forceFull, false, false)
+}
+
+func (a *App) prepareTaskInternal(taskID string, forceFull, subOnly, forceRetry bool) (preparedRun, error) {
 	a.mu.RLock()
 	defer a.mu.RUnlock()
 	if a.closed {
@@ -526,6 +542,7 @@ func (a *App) prepareTask(taskID string, forceFull bool) (preparedRun, error) {
 	now := time.Now()
 	st.Running = true
 	st.FullScan = forceFull
+	st.SubBackfill = subOnly
 	st.CurrentDir = ""
 	st.LastStart = &now
 	st.LastError = ""
@@ -542,6 +559,7 @@ func (a *App) prepareTask(taskID string, forceFull bool) (preparedRun, error) {
 	}
 	return preparedRun{
 		alistCfg:    a.cfg.Alist,
+		subCfg:      a.cfg.Subtitle,
 		task:        taskCopy,
 		alistClient: a.alistClient,
 		dlClient:    a.dlHTTPClient,
@@ -549,6 +567,8 @@ func (a *App) prepareTask(taskID string, forceFull bool) (preparedRun, error) {
 		status:      st,
 		tracker:     tracker,
 		forceFull:   forceFull,
+		subOnly:     subOnly,
+		forceRetry:  forceRetry,
 	}, nil
 }
 
@@ -584,17 +604,26 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 	startTime := time.Now()
 	tracker := prep.tracker
 	log := a.log.With("task", prep.task.ID, "source_type", prep.task.EffectiveSourceType())
+	missView := a.subMisses.ForTask(prep.task.ID)
 	defer func() {
+		missView.Flush()
 		tracker.SetCurrentDir("")
 		elapsed := time.Since(startTime).Round(100 * time.Millisecond)
 		if err != nil {
 			tracker.Emit(strm.EventError, "", fmt.Sprintf("任务异常结束（耗时 %s）: %v", elapsed, err))
 		} else if stats != nil {
-			tracker.Emit(strm.EventInfo, "", fmt.Sprintf(
-				"任务完成（耗时 %s）：检查目录 %d，跳过未变目录 %d，有效视频 %d，新增 STRM %d，跳过已有 %d，伴生下载 %d，过滤 %d，失败 %d",
-				elapsed, stats.DirsScanned, stats.DirsSkipped, stats.Scanned, stats.Created,
-				stats.Skipped, stats.Downloaded, stats.Filtered, stats.Failed,
-			))
+			if prep.subOnly {
+				tracker.Emit(strm.EventInfo, "", fmt.Sprintf(
+					"存量中文字幕补全完成（耗时 %s）：检查 STRM %d 部，已有/冷却跳过 %d 部，新下载中文字幕 %d 部",
+					elapsed, stats.Scanned, stats.Skipped, stats.SubDownloaded,
+				))
+			} else {
+				tracker.Emit(strm.EventInfo, "", fmt.Sprintf(
+					"任务完成（耗时 %s）：检查目录 %d，跳过未变目录 %d，有效视频 %d，新增 STRM %d，跳过已有 %d，伴生下载 %d，在线中字 %d，过滤 %d，失败 %d",
+					elapsed, stats.DirsScanned, stats.DirsSkipped, stats.Scanned, stats.Created,
+					stats.Skipped, stats.Downloaded, stats.SubDownloaded, stats.Filtered, stats.Failed,
+				))
+			}
 		}
 
 		snap := tracker.Snapshot()
@@ -617,12 +646,36 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 		if err != nil {
 			log.Error("任务失败", "err", err)
 		} else if stats != nil {
-			log.Info("任务完成", "dirs_scanned", stats.DirsScanned, "dirs_skipped", stats.DirsSkipped,
+			log.Info("任务完成", "sub_only", prep.subOnly, "dirs_scanned", stats.DirsScanned, "dirs_skipped", stats.DirsSkipped,
 				"scanned", stats.Scanned, "created", stats.Created, "skipped", stats.Skipped,
 				"filtered", stats.Filtered, "deleted", stats.Deleted, "downloaded", stats.Downloaded,
-				"failed", stats.Failed, "baseline_skipped", stats.BaselineSkipped)
+				"sub_downloaded", stats.SubDownloaded, "failed", stats.Failed, "baseline_skipped", stats.BaselineSkipped)
 		}
 	}()
+
+	subRT := &strm.SubtitleRuntime{
+		MediaClient:  a.subRangeClient,
+		APIClient:    a.subAPIClient,
+		GlobalCfg:    prep.subCfg,
+		AlistBaseURL: prep.alistCfg.BaseURL,
+		UserAgent:    prep.alistCfg.UserAgent,
+		MissStore:    missView,
+	}
+
+	if prep.subOnly {
+		modeNote := "自动跳过近期已探测无字幕的冷却条目"
+		if prep.forceRetry {
+			modeNote = "强制重试全部缺字幕条目（忽略冷却缓存）"
+		}
+		tracker.Emit(strm.EventInfo, prep.task.TargetDir, "开始盘点本地存量 STRM 并补全缺失中文字幕（"+modeNote+"）")
+		log.Info("存量字幕补全开始", "target", prep.task.TargetDir, "force_retry", prep.forceRetry)
+		stats = &strm.Stats{}
+		err = prep.runner.BackfillSubtitles(runCtx, prep.task, subRT, strm.BackfillOptions{
+			MaxAttempts: 0,
+			ForceRetry:  prep.forceRetry,
+		}, stats, tracker, log)
+		return stats, err
+	}
 
 	src, err := buildSource(prep.alistClient, prep.dlClient, prep.task, log)
 	if err != nil {
@@ -673,7 +726,7 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 		}
 	}
 	log.Info("任务开始", "source", prep.task.SourceDir, "target", prep.task.TargetDir, "mode", prep.task.Mode, "dir_diff", prep.task.DirDiff, "force_full", prep.forceFull)
-	res, err := prep.runner.RunWithTracker(runCtx, src, prep.task, baseline, tracker, log)
+	res, err := prep.runner.RunWithOptions(runCtx, src, prep.task, baseline, subRT, tracker, log)
 	if res != nil {
 		stats = res.Stats
 	}
@@ -716,6 +769,32 @@ func (a *App) StartTaskWithOptions(taskID string, forceFull bool) error {
 		}
 	}()
 	return nil
+}
+
+// StartSubtitleBackfill 同步占位并异步启动本地存量无字幕 STRM 的一键中文字幕补全任务。
+func (a *App) StartSubtitleBackfill(taskID string, forceRetry bool) error {
+	prep, err := a.prepareTaskInternal(taskID, false, true, forceRetry)
+	if err != nil {
+		return err
+	}
+	go func() {
+		if _, err := a.executeTask(a.ctx, prep); err != nil {
+			a.log.Warn("手动触发存量字幕补全结束", "task", taskID, "err", err)
+		}
+	}()
+	return nil
+}
+
+// RunSubtitleBackfill 同步执行指定任务的本地存量中文字幕补全。
+func (a *App) RunSubtitleBackfill(ctx context.Context, taskID string, forceRetry bool) (*strm.Stats, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	prep, err := a.prepareTaskInternal(taskID, false, true, forceRetry)
+	if err != nil {
+		return nil, err
+	}
+	return a.executeTask(ctx, prep)
 }
 
 // RunTask 同步执行一次任务；同一任务并发执行会被拒绝。
@@ -763,10 +842,11 @@ func (a *App) Statuses() map[string]TaskStatus {
 
 // TaskLogsSnapshot 描述任务实时/最近一次运行的详细事件日志视图。
 type TaskLogsSnapshot struct {
-	TaskID     string               `json:"task_id"`
-	Running    bool                 `json:"running"`
-	FullScan   bool                 `json:"full_scan,omitempty"`
-	CurrentDir string               `json:"current_dir,omitempty"`
+	TaskID      string               `json:"task_id"`
+	Running     bool                 `json:"running"`
+	FullScan    bool                 `json:"full_scan,omitempty"`
+	SubBackfill bool                 `json:"sub_backfill,omitempty"`
+	CurrentDir  string               `json:"current_dir,omitempty"`
 	LastStart  *time.Time           `json:"last_start,omitempty"`
 	LastEnd    *time.Time           `json:"last_end,omitempty"`
 	LastError  string               `json:"last_error,omitempty"`
@@ -791,6 +871,7 @@ func (a *App) TaskLogs(taskID string, afterSeq int64) (*TaskLogsSnapshot, error)
 	}
 	running := st.Running
 	fullScan := st.FullScan
+	subBackfill := st.SubBackfill
 	lastStart := st.LastStart
 	lastEnd := st.LastEnd
 	lastErr := st.LastError
@@ -799,10 +880,11 @@ func (a *App) TaskLogs(taskID string, afterSeq int64) (*TaskLogsSnapshot, error)
 	a.statusMu.Unlock()
 
 	out := &TaskLogsSnapshot{
-		TaskID:    taskID,
-		Running:   running,
-		FullScan:  fullScan,
-		LastStart: lastStart,
+		TaskID:      taskID,
+		Running:     running,
+		FullScan:    fullScan,
+		SubBackfill: subBackfill,
+		LastStart:   lastStart,
 		LastEnd:   lastEnd,
 		LastError: lastErr,
 		Stats:     savedStats,

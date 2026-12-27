@@ -27,6 +27,7 @@ type Stats struct {
 	Filtered        int `json:"filtered"`         // 因体积过小或命中排除规则过滤的条目数
 	Deleted         int `json:"deleted"`          // 同步删除的本地 strm 数
 	Downloaded      int `json:"downloaded"`       // 下载/拷贝的伴生文件数
+	SubDownloaded   int `json:"sub_downloaded"`   // 在线匹配并落盘的中文字幕数
 	Failed          int `json:"failed"`           // 处理失败的文件/目录数
 	BaselineSkipped int `json:"baseline_skipped"` // only_new 任务被基线过滤跳过的文件数
 }
@@ -118,6 +119,19 @@ func (r *Runner) Run(ctx context.Context, src source.Source, task config.TaskCon
 
 // RunWithTracker 执行任务并通过 ActivityTracker 实时上报当前扫描目录、统计计数与文件更新明细。
 func (r *Runner) RunWithTracker(ctx context.Context, src source.Source, task config.TaskConfig, baseline []string, tracker *ActivityTracker, log *slog.Logger) (*RunResult, error) {
+	return r.RunWithOptions(ctx, src, task, baseline, nil, tracker, log)
+}
+
+// RunWithOptions 执行任务，支持在伴生文件落盘完成后自动为新入库缺字幕视频匹配在线中文字幕，并可选渐进补全存量旧资源。
+func (r *Runner) RunWithOptions(
+	ctx context.Context,
+	src source.Source,
+	task config.TaskConfig,
+	baseline []string,
+	subRT *SubtitleRuntime,
+	tracker *ActivityTracker,
+	log *slog.Logger,
+) (*RunResult, error) {
 	if err := src.HealthCheck(ctx); err != nil {
 		return nil, err
 	}
@@ -146,6 +160,8 @@ func (r *Runner) RunWithTracker(ctx context.Context, src source.Source, task con
 	var wg sync.WaitGroup
 	var mu sync.Mutex
 	generated := map[string]bool{}
+	newSubCandidates := make([]pendingSubItem, 0)
+	createdPaths := map[string]bool{}
 	var scanFailed int
 	var remoteVideos int
 	var preservedVideos int
@@ -294,6 +310,16 @@ func (r *Runner) RunWithTracker(ctx context.Context, src source.Source, task con
 			case ok:
 				stats.Created++
 				generated[local] = true
+				createdPaths[local] = true
+				if task.AutoSubtitle.Enable {
+					strmRel := strings.TrimSuffix(it.RelPath, path.Ext(it.RelPath)) + ".strm"
+					newSubCandidates = append(newSubCandidates, pendingSubItem{
+						localStrm: local,
+						relStrm:   strmRel,
+						videoName: it.Name,
+						knownSize: it.Size,
+					})
+				}
 			default:
 				stats.Skipped++
 				generated[local] = true
@@ -357,6 +383,18 @@ func (r *Runner) RunWithTracker(ctx context.Context, src source.Source, task con
 			tracker.SetStats(*stats)
 		}
 	}
+
+	// 在伴生文件全部落盘与同步删除完成后，执行在线中文字幕自动下载（新片优先，随后按配置渐进补全存量旧资源）
+	if task.AutoSubtitle.Enable && subRT != nil {
+		r.fetchSubtitlesForNewVideos(ctx, task, subRT, newSubCandidates, stats, tracker, log)
+		if task.AutoSubtitle.Backfill && ctx.Err() == nil {
+			_ = r.BackfillSubtitles(ctx, task, subRT, BackfillOptions{
+				MaxAttempts: DefaultScheduledBackfillLimit,
+				ExcludeNew:  createdPaths,
+			}, stats, tracker, log)
+		}
+	}
+
 	sort.Strings(entries)
 	return &RunResult{
 		Stats:         stats,
@@ -623,7 +661,7 @@ func syncDelete(targetDir string, generated map[string]bool, tracker *ActivityTr
 // cleanEmptyDirs 自底向上删除空目录（保留根目录）。
 func cleanEmptyDirs(root string, log *slog.Logger) {
 	root = filepath.Clean(root)
-	if root == "" || root == "/" || root == "." {
+	if root == "" || root == "." || filepath.Dir(root) == root {
 		return
 	}
 	var dirs []string

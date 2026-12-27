@@ -82,6 +82,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/config", s.requireAuth(s.putConfig))
 	s.mux.HandleFunc("GET /api/tasks", s.requireAuth(s.listTasks))
 	s.mux.HandleFunc("POST /api/tasks/{id}/run", s.requireAuth(s.runTask))
+	s.mux.HandleFunc("POST /api/tasks/{id}/subtitles", s.requireAuth(s.runTaskSubtitles))
 	s.mux.HandleFunc("GET /api/tasks/{id}/logs", s.requireAuth(s.getTaskLogs))
 	s.mux.HandleFunc("POST /api/alist/test", s.requireAuth(s.testAlist))
 	s.mux.HandleFunc("POST /api/sources/test", s.requireAuth(s.testSource))
@@ -131,6 +132,7 @@ type TaskView struct {
 	config.TaskConfig
 	Running      bool                 `json:"running"`
 	FullScan     bool                 `json:"full_scan,omitempty"`
+	SubBackfill  bool                 `json:"sub_backfill,omitempty"`
 	CurrentDir   string               `json:"current_dir,omitempty"`
 	LastStart    *time.Time           `json:"last_start,omitempty"`
 	LastEnd      *time.Time           `json:"last_end,omitempty"`
@@ -150,6 +152,7 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		if st, ok := statuses[t.ID]; ok {
 			v.Running = st.Running
 			v.FullScan = st.FullScan
+			v.SubBackfill = st.SubBackfill
 			v.CurrentDir = st.CurrentDir
 			v.LastStart = st.LastStart
 			v.LastEnd = st.LastEnd
@@ -193,6 +196,28 @@ func (s *Server) runTask(w http.ResponseWriter, r *http.Request) {
 		mode = "full"
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "started", "scan_mode": mode})
+}
+
+func (s *Server) runTaskSubtitles(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	qForce := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("force")))
+	forceRetry := qForce == "1" || qForce == "true"
+	if err := s.app.StartSubtitleBackfill(id, forceRetry); err != nil {
+		switch {
+		case errors.Is(err, app.ErrTaskNotFound):
+			writeError(w, http.StatusNotFound, err.Error())
+		case errors.Is(err, app.ErrTaskDisabled), errors.Is(err, app.ErrTaskRunning):
+			writeError(w, http.StatusConflict, err.Error())
+		default:
+			writeError(w, http.StatusInternalServerError, err.Error())
+		}
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{"status": "started", "mode": "subtitle_backfill", "force": forceRetry})
 }
 
 func (s *Server) getTaskLogs(w http.ResponseWriter, r *http.Request) {

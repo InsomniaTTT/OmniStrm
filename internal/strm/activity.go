@@ -12,9 +12,11 @@ const (
 	EventInfo       EventKind = "info"       // 任务生命周期提示
 	EventDirScan    EventKind = "dir_scan"   // 进入新增或变动的目录
 	EventDirSkip    EventKind = "dir_skip"   // 目录对比未变跳过
-	EventCreated    EventKind = "created"    // 新生成/更新 .strm
-	EventDownloaded EventKind = "downloaded" // 下载伴生文件
-	EventFiltered   EventKind = "filtered"   // 因体积过小或排除规则跳过
+	EventCreated    EventKind = "created"     // 新生成/更新 .strm
+	EventDownloaded EventKind = "downloaded"  // 下载伴生文件
+	EventSubFetched EventKind = "sub_fetched" // 在线匹配下载中文字幕成功
+	EventSubMiss    EventKind = "sub_miss"    // 在线未找到合格中文字幕
+	EventFiltered   EventKind = "filtered"    // 因体积过小或排除规则跳过
 	EventDeleted    EventKind = "deleted"    // 同步删除失效 .strm
 	EventError      EventKind = "error"      // 列目录、写文件或下载失败
 )
@@ -96,7 +98,7 @@ func (t *ActivityTracker) Emit(kind EventKind, itemPath, detail string) {
 	if len(t.events) >= maxTrackerEvents {
 		evictIdx := -1
 		for i := 1; i < len(t.events); i++ {
-			if t.events[i].Kind == EventDirSkip {
+			if t.events[i].Kind == EventDirSkip || t.events[i].Kind == EventSubMiss {
 				evictIdx = i
 				break
 			}
@@ -111,7 +113,7 @@ func (t *ActivityTracker) Emit(kind EventKind, itemPath, detail string) {
 	}
 
 	switch kind {
-	case EventCreated, EventDownloaded, EventFiltered, EventDeleted, EventError, EventDirScan:
+	case EventCreated, EventDownloaded, EventSubFetched, EventFiltered, EventDeleted, EventError, EventDirScan:
 		if len(t.recentEvents) >= maxRecentNotable {
 			copy(t.recentEvents[0:], t.recentEvents[1:])
 			t.recentEvents[len(t.recentEvents)-1] = ev

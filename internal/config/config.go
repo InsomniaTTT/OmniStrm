@@ -18,9 +18,27 @@ import (
 
 // Config 是应用的顶层配置。
 type Config struct {
-	Server ServerConfig `yaml:"server" json:"server"`
-	Alist  AlistConfig  `yaml:"alist" json:"alist"`
-	Tasks  []TaskConfig `yaml:"tasks" json:"tasks"`
+	Server   ServerConfig         `yaml:"server" json:"server"`
+	Alist    AlistConfig          `yaml:"alist" json:"alist"`
+	Subtitle SubtitleGlobalConfig `yaml:"subtitle,omitempty" json:"subtitle,omitempty"`
+	Tasks    []TaskConfig         `yaml:"tasks" json:"tasks"`
+}
+
+// SubtitleGlobalConfig 描述全局在线字幕源（迅雷免配置特征码源 + 可选 Assrt 二级源）与防风控限速参数。
+type SubtitleGlobalConfig struct {
+	AssrtToken string `yaml:"assrt_token,omitempty" json:"assrt_token,omitempty"` // 可选 Assrt API Token；留空仅使用免配置迅雷源
+	WaitMs     int    `yaml:"wait_ms,omitempty" json:"wait_ms,omitempty"`         // 远程视频 60KB Range 特征码抽样最小间隔（毫秒），默认 1500
+}
+
+// EffectiveWaitMs 返回远程 60KB Range 读取的生效限速间隔（默认 1500ms，最低 200ms 保护网盘直链）。
+func (s SubtitleGlobalConfig) EffectiveWaitMs() int {
+	if s.WaitMs <= 0 {
+		return 1500
+	}
+	if s.WaitMs < 200 {
+		return 200
+	}
+	return s.WaitMs
 }
 
 // ServerConfig 描述 HTTP 服务与 WebUI 登录认证配置。
@@ -174,10 +192,42 @@ type TaskConfig struct {
 	VideoExts          []string       `yaml:"video_exts" json:"video_exts"`                                           // 留空使用默认视频后缀
 	MinVideoSizeMB     int            `yaml:"min_video_size_mb,omitempty" json:"min_video_size_mb,omitempty"`         // 最小视频体积（MB），小于此值自动过滤；0 表示不过滤
 	ExcludePatterns    []string       `yaml:"exclude_patterns,omitempty" json:"exclude_patterns,omitempty"`           // 排除关键词或通配符列表（匹配文件名、目录名或相对路径）
-	SyncDelete         bool           `yaml:"sync_delete" json:"sync_delete"`                                         // 删除远端已不存在的本地 strm
-	MinVideosForDelete int            `yaml:"min_videos_for_delete,omitempty" json:"min_videos_for_delete,omitempty"` // 触发 sync_delete 的最低扫描视频数，默认 1
-	OnlyNew            bool           `yaml:"only_new" json:"only_new"`                                               // 仅处理基线后新增/变化的文件
-	Download           DownloadConfig `yaml:"download" json:"download"`                                               // 伴生文件下载/拷贝
+	SyncDelete         bool               `yaml:"sync_delete" json:"sync_delete"`                                         // 删除远端已不存在的本地 strm
+	MinVideosForDelete int                `yaml:"min_videos_for_delete,omitempty" json:"min_videos_for_delete,omitempty"` // 触发 sync_delete 的最低扫描视频数，默认 1
+	OnlyNew            bool               `yaml:"only_new" json:"only_new"`                                               // 仅处理基线后新增/变化的文件
+	Download           DownloadConfig     `yaml:"download" json:"download"`                                               // 伴生文件下载/拷贝
+	AutoSubtitle       AutoSubtitleConfig `yaml:"auto_subtitle,omitempty" json:"auto_subtitle,omitempty"`                 // 在线中文字幕自动下载与存量无字幕补全
+}
+
+// AutoSubtitleConfig 描述任务级在线中文字幕自动匹配与存量旧资源补全策略。
+type AutoSubtitleConfig struct {
+	Enable    bool   `yaml:"enable,omitempty" json:"enable,omitempty"`         // 新发现无伴生字幕的视频自动在线下载中文字幕
+	Backfill  bool   `yaml:"backfill,omitempty" json:"backfill,omitempty"`     // 扫描后顺带渐进补全本地存量无外挂字幕的旧 .strm 资源
+	Prefer    string `yaml:"prefer,omitempty" json:"prefer,omitempty"`         // 多字幕择优偏好：bilingual（默认，简英双语优先）| simplified | traditional
+	RetryDays int    `yaml:"retry_days,omitempty" json:"retry_days,omitempty"` // 未找到合格中文字幕的冷却重试天数，默认 7 天
+}
+
+// EffectivePrefer 返回生效的多字幕语言偏好（默认 bilingual）。
+func (a AutoSubtitleConfig) EffectivePrefer() string {
+	switch strings.ToLower(strings.TrimSpace(a.Prefer)) {
+	case "simplified":
+		return "simplified"
+	case "traditional":
+		return "traditional"
+	default:
+		return "bilingual"
+	}
+}
+
+// EffectiveRetryDays 返回未命中字幕资源的冷却重试天数（默认 7 天）。
+func (a AutoSubtitleConfig) EffectiveRetryDays() int {
+	if a.RetryDays <= 0 {
+		return 7
+	}
+	if a.RetryDays > 90 {
+		return 90
+	}
+	return a.RetryDays
 }
 
 // DownloadConfig 描述伴生文件（字幕/图片/NFO 等）下载。
@@ -459,6 +509,9 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("alist.base_url 非法: %w", err)
 		}
 	}
+	if c.Subtitle.WaitMs < 0 || c.Subtitle.WaitMs > 60000 {
+		return fmt.Errorf("subtitle.wait_ms 必须在 0~60000 之间")
+	}
 
 	needAlist := false
 	seen := map[string]bool{}
@@ -492,6 +545,12 @@ func (c *Config) Validate() error {
 		}
 		if t.DirDiffDepth < 0 || t.DirDiffDepth > 5 {
 			return fmt.Errorf("task %q: dir_diff_depth 必须在 0~5 之间", t.ID)
+		}
+		if p := strings.ToLower(strings.TrimSpace(t.AutoSubtitle.Prefer)); p != "" && p != "bilingual" && p != "simplified" && p != "traditional" {
+			return fmt.Errorf("task %q: auto_subtitle.prefer 非法 %q（可选 bilingual / simplified / traditional）", t.ID, t.AutoSubtitle.Prefer)
+		}
+		if t.AutoSubtitle.RetryDays < 0 || t.AutoSubtitle.RetryDays > 365 {
+			return fmt.Errorf("task %q: auto_subtitle.retry_days 必须在 0~365 之间", t.ID)
 		}
 		if t.Cron != "" {
 			if _, err := cronParser.Parse(t.Cron); err != nil {
@@ -734,6 +793,10 @@ func (c *Config) Normalize() {
 	if c.Alist.WaitTime < 0 {
 		c.Alist.WaitTime = 0
 	}
+	c.Subtitle.AssrtToken = strings.TrimSpace(c.Subtitle.AssrtToken)
+	if c.Subtitle.WaitMs < 0 {
+		c.Subtitle.WaitMs = 0
+	}
 
 	for i := range c.Tasks {
 		t := &c.Tasks[i]
@@ -800,6 +863,7 @@ func (c *Config) Normalize() {
 		if t.Download.Enable && t.Download.Concurrency <= 0 {
 			t.Download.Concurrency = 5
 		}
+		t.AutoSubtitle.Prefer = strings.ToLower(strings.TrimSpace(t.AutoSubtitle.Prefer))
 		if len(t.ExcludePatterns) > 0 {
 			cleaned := make([]string, 0, len(t.ExcludePatterns))
 			seenPat := map[string]bool{}

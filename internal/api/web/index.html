@@ -221,6 +221,30 @@
         <div class="card">
           <div class="card-head">
             <div>
+              <h3><span class="dot dot-local"></span>在线中文字幕源（迅雷 60KB 特征码 + Assrt）</h3>
+              <p class="muted">默认内置<strong>免配置迅雷特征码源</strong>（仅读取视频首/中/尾各 20KB 直链分片计算指纹）；可按需填写 Assrt Token 作为冷门影视二级兜底源</p>
+            </div>
+          </div>
+          <div class="form-grid">
+            <div class="field">
+              <label for="sub-assrt-token">Assrt API Token（可选，射手网伪二级兜底源）</label>
+              <div class="input-with-action">
+                <input id="sub-assrt-token" type="password" placeholder="留空则仅使用免配置迅雷特征码源" autocomplete="off">
+                <button type="button" class="toggle-vis" data-target="sub-assrt-token">显示</button>
+              </div>
+              <span class="hint">可在 assrt.net 个人面板免费获取 32 位密钥，自动支持整季 ZIP 字幕包内存选集解压</span>
+            </div>
+            <div class="field">
+              <label for="sub-wait-ms">远程 60KB 特征码抽样间隔（毫秒）</label>
+              <input id="sub-wait-ms" type="number" min="200" max="60000" placeholder="1500">
+              <span class="hint">默认 1500ms 串行限速保护 115 直链，避免批量补全旧片时触发网盘风控</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
               <h3>服务监听</h3>
               <p class="muted">HTTP 与 WebUI 绑定地址（修改后需重启服务进程生效）</p>
             </div>
@@ -587,6 +611,34 @@
             </div>
           </div>
         </div>
+
+        <div class="field full divider-top">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="t-autosub-enable">
+            <span><strong>自动在线匹配下载中文字幕</strong> — 当网盘原目录无外挂字幕时，自动通过 60KB 特征码匹配最佳中文字幕并转 UTF-8 落盘</span>
+          </label>
+        </div>
+        <div class="field full hidden" id="autosub-field">
+          <label class="checkbox-inline" style="margin-bottom:10px">
+            <input type="checkbox" id="t-autosub-backfill">
+            <span>顺带自动渐进补全存量无字幕旧资源（每次扫描后自动补全最多 30 部缺字幕旧片；也可随时点卡片「补全字幕」全量补齐）</span>
+          </label>
+          <div class="form-grid">
+            <div class="field">
+              <label for="t-autosub-prefer">多字幕择优偏好</label>
+              <select id="t-autosub-prefer">
+                <option value="bilingual">简英双语 ASS 优先（推荐：双语 &gt; 简体 &gt; 繁体）</option>
+                <option value="simplified">纯简体中文优先（简体 &gt; 简英双语 &gt; 繁体）</option>
+                <option value="traditional">繁体中文优先（繁英双语 &gt; 繁体 &gt; 简体）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="t-autosub-retrydays">无字幕冷门片冷却重试天数</label>
+              <input id="t-autosub-retrydays" type="number" min="1" max="90" placeholder="7">
+              <span class="hint">冷却期内不再重复请求 115 直链（按住 Shift 点击「补全字幕」可强制忽略冷却重试）</span>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="actions">
@@ -631,7 +683,7 @@
 
       <div id="logs-current-bar" class="logs-current-bar hidden">
         <span class="spinner"></span>
-        <span>正在检查目录：</span>
+        <span>当前执行：</span>
         <code id="logs-current-dir">—</code>
       </div>
 
@@ -641,6 +693,7 @@
         <div class="filter-pills" id="logs-kind-filters">
           <button type="button" class="pill active" data-lkind="all">全部</button>
           <button type="button" class="pill" data-lkind="changes">新增 &amp; 下载</button>
+          <button type="button" class="pill" data-lkind="subtitles">中文字幕</button>
           <button type="button" class="pill" data-lkind="dir_scan">变动目录</button>
           <button type="button" class="pill" data-lkind="filtered">已过滤广告/小片</button>
           <button type="button" class="pill" data-lkind="dir_skip">未变跳过目录</button>

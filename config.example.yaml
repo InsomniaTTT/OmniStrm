@@ -14,6 +14,11 @@ alist:
   wait_time: 200           # API 请求最小间隔（毫秒），0 表示不限速
   user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
 
+# 全局在线中文字幕源配置（默认内置免配置迅雷 60KB 特征码源，Assrt 为可选二级兜底源）
+subtitle:
+  assrt_token: ""          # 可选：射手网（伪）Assrt 32 位 API Token，留空仅用免配置迅雷源
+  wait_ms: 1500            # 远程 60KB Range 特征码抽样限速间隔（毫秒），保护 115 直链防风控
+
 tasks:
   # =========================================================================
   # 示例 1：数据源 A（openlist）—— 保持与 openlist-strm 完全一致
@@ -45,6 +50,11 @@ tasks:
       image: true
       nfo: true
       concurrency: 3
+    auto_subtitle:
+      enable: true                   # 网盘目录无外挂字幕时，自动通过 60KB 特征码在线匹配中文字幕并转 UTF-8 落盘
+      backfill: true                 # 每次扫描后顺带渐进补全本地存量无字幕旧资源（也可在 WebUI 点「补全字幕」全量补齐）
+      prefer: "bilingual"            # bilingual（简英双语优先，默认）/ simplified（纯简体优先）/ traditional（繁体优先）
+      retry_days: 7                  # 无中文字幕冷门片的冷却重试天数，避免重复请求 115 直链
 
   # =========================================================================
   # 示例 2：数据源 B（tree_115 + http_url 输出）

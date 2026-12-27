@@ -139,8 +139,18 @@ func TestInvalidRemoteName(t *testing.T) {
 func TestSyncDeleteRefusesRootAndDot(t *testing.T) {
 	log := slog.Default()
 	for _, bad := range []string{"/", ".", ""} {
-		if _, _, err := syncDelete(bad, map[string]bool{}, log); err == nil {
+		if _, _, err := syncDelete(bad, map[string]bool{}, nil, log); err == nil {
 			t.Errorf("syncDelete(%q) should refuse dangerous target dir", bad)
 		}
+	}
+}
+
+func TestInferVideoNameFromStrm(t *testing.T) {
+	got := inferVideoNameFromStrm(
+		filepath.Join("/data/strm/Movie", "消失的她.2023.strm"),
+		"http://192.168.2.1:5244/d/115/Movie/%E6%B6%88%E5%A4%B1%E7%9A%84%E5%A5%B9.Lost.in.the.Stars.2023.2160p.mp4?sign=abc",
+	)
+	if got != "消失的她.Lost.in.the.Stars.2023.2160p.mp4" {
+		t.Fatalf("inferVideoNameFromStrm got %q", got)
 	}
 }
