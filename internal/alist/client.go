@@ -210,6 +210,7 @@ func sanitizeClientErr(err error) error {
 
 // FsItem 是 /api/fs/list 返回的单个对象。
 type FsItem struct {
+	ID       string `json:"id,omitempty"`
 	Name     string `json:"name"`
 	Size     int64  `json:"size"`
 	IsDir    bool   `json:"is_dir"`
@@ -253,4 +254,39 @@ func (c *Client) Me(ctx context.Context) (string, error) {
 		return "", err
 	}
 	return data.BasePath, nil
+}
+
+type storageListData struct {
+	Content []struct {
+		MountPath string `json:"mount_path"`
+		Driver    string `json:"driver"`
+		Disabled  bool   `json:"disabled"`
+		Addition  string `json:"addition"`
+	} `json:"content"`
+}
+
+// Find115Cookie 从 Alist/OpenList 已挂载的 115 Cloud 存储配置中自动读取 Cookie 与挂载根路径，
+// 使许愿离线与秒存免去重复维护 115 登录态。
+func (c *Client) Find115Cookie(ctx context.Context) (cookie string, mountPath string, err error) {
+	var data storageListData
+	if err := c.do(ctx, http.MethodGet, "/api/admin/storage/list", nil, &data); err != nil {
+		return "", "", err
+	}
+	for _, st := range data.Content {
+		if st.Disabled {
+			continue
+		}
+		drv := strings.ToLower(st.Driver)
+		if !strings.Contains(drv, "115") {
+			continue
+		}
+		var add map[string]any
+		if uErr := json.Unmarshal([]byte(st.Addition), &add); uErr != nil {
+			continue
+		}
+		if ck, ok := add["cookie"].(string); ok && strings.TrimSpace(ck) != "" {
+			return strings.TrimSpace(ck), st.MountPath, nil
+		}
+	}
+	return "", "", fmt.Errorf("未在 OpenList/Alist 中找到已启用的 115 Cloud 存储 Cookie")
 }

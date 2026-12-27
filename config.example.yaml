@@ -19,6 +19,18 @@ subtitle:
   assrt_token: ""          # 可选：射手网（伪）Assrt 32 位 API Token，留空仅用免配置迅雷源
   wait_ms: 1500            # 远程 60KB Range 特征码抽样限速间隔（毫秒），保护 115 直链防风控
 
+# 可选 Emby/Jellyfin 联动配置（许愿下载完成后自动触发媒体库刷新）
+emby:
+  url: ""                  # 例如 http://192.168.2.1:18096
+  api_key: ""              # Emby 后台 API 密钥
+
+# 可选许愿中心配置（默认内置海盗湾 IPv4 + EZTV + 蜜柑动漫 RSS；配置 PanSou 可聚合中文磁力与 115 分享秒存）
+wishlist:
+  pansou_url: ""           # 例如 http://192.168.2.1:8888
+  cookie_115: ""           # 留空自动复用 Alist 的 115 Cloud 登录态
+  torznab_url: ""          # 可选 Prowlarr/Jackett Torznab 聚合 API URL
+  torznab_key: ""          # 可选 Torznab API Key
+
 tasks:
   # =========================================================================
   # 示例 1：数据源 A（openlist）—— 保持与 openlist-strm 完全一致

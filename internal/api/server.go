@@ -19,8 +19,10 @@ import (
 	"strm-gen/internal/app"
 	"strm-gen/internal/auth"
 	"strm-gen/internal/config"
+	"strm-gen/internal/emby"
 	"strm-gen/internal/source"
 	"strm-gen/internal/strm"
+	"strm-gen/internal/wishlist"
 )
 
 //go:embed web
@@ -86,6 +88,13 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/tasks/{id}/logs", s.requireAuth(s.getTaskLogs))
 	s.mux.HandleFunc("POST /api/alist/test", s.requireAuth(s.testAlist))
 	s.mux.HandleFunc("POST /api/sources/test", s.requireAuth(s.testSource))
+	s.mux.HandleFunc("POST /api/emby/test", s.requireAuth(s.testEmby))
+	s.mux.HandleFunc("POST /api/wish/search", s.requireAuth(s.wishSearch))
+	s.mux.HandleFunc("GET /api/wish/targets", s.requireAuth(s.wishTargets))
+	s.mux.HandleFunc("POST /api/wish/submit", s.requireAuth(s.wishSubmit))
+	s.mux.HandleFunc("GET /api/wish/list", s.requireAuth(s.wishList))
+	s.mux.HandleFunc("DELETE /api/wish/{id}", s.requireAuth(s.wishDelete))
+	s.mux.HandleFunc("POST /api/wish/{id}/retry", s.requireAuth(s.wishRetry))
 	s.mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.postAuthPassword))
 	s.mux.HandleFunc("PUT /api/auth/settings", s.requireAuth(s.putAuthSettings))
 
@@ -332,6 +341,143 @@ func (s *Server) testSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) testEmby(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		URL    string `json:"url"`
+		APIKey string `json:"api_key"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	info, err := emby.New(req.URL, req.APIKey).Test(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"message": fmt.Sprintf("Emby 连接成功：%s (v%s)", info.ServerName, info.Version),
+		"info":    info,
+	})
+}
+
+func (s *Server) wishSearch(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		Query    string `json:"query"`
+		Category string `json:"category"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if strings.TrimSpace(req.Query) == "" {
+		writeError(w, http.StatusBadRequest, "请输入片名、剧名或 IMDB 编号")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	res := s.app.Wishlist().Search(ctx, req.Query, req.Category)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) wishTargets(w http.ResponseWriter, r *http.Request) {
+	cfg := s.app.Config()
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	quota, qErr := s.app.Wishlist().Quota(ctx)
+	out := map[string]any{
+		"targets":           s.app.Wishlist().Targets(),
+		"pansou_configured": strings.TrimSpace(cfg.Wishlist.PanSouURL) != "",
+		"emby_configured":   strings.TrimSpace(cfg.Emby.URL) != "" && strings.TrimSpace(cfg.Emby.APIKey) != "",
+	}
+	if quota != nil {
+		out["quota"] = quota
+	}
+	if qErr != nil {
+		out["quota_error"] = qErr.Error()
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) wishSubmit(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req wishlist.SubmitRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	item, err := s.app.Wishlist().Submit(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, item)
+}
+
+func (s *Server) wishList(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.app.Wishlist().List())
+}
+
+func (s *Server) wishDelete(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	if !s.app.Wishlist().Delete(id) {
+		writeError(w, http.StatusNotFound, "许愿记录不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) wishRetry(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.app.Wishlist().RetrySync(id); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]string{"status": "retrying"})
 }
 
 // --- helpers ---

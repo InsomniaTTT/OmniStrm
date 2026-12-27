@@ -1,0 +1,83 @@
+package wishlist
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"strm-gen/internal/config"
+)
+
+func TestSearchPanSouAndRankingDedup(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"code":    0,
+			"message": "success",
+			"data": map[string]any{
+				"total": 4,
+				"merged_by_type": map[string]any{
+					"115": []map[string]any{
+						{
+							"url":      "https://115.com/s/swzjt593ztd?password=u796",
+							"password": "u796",
+							"note":     "沙丘2（2024）4K REMUX 国语双语特效字幕 [28.5G]",
+							"datetime": "2024-07-24T14:15:00Z",
+							"source":   "tg:Lsp115",
+						},
+					},
+					"magnet": []map[string]any{
+						{
+							"url":      "magnet:?xt=urn:btih:FFB52F163C7BE7D6595E5BB7688DAC997144E455",
+							"note":     "沙丘2.2024.HDCAM.抢先版[1.2G]",
+							"datetime": "2024-03-02T00:00:00Z",
+							"source":   "plugin:clxiong",
+						},
+						{
+							"url":      "magnet:?xt=urn:btih:0323F80B2BAAD56BFF928E3D4F5EF4EF9CECF912",
+							"note":     "沙丘2.Dune.Part.Two.2024.2160p.WEB-DL.国语中字[16.8G]",
+							"datetime": "2024-04-10T00:00:00Z",
+							"source":   "plugin:clxiong",
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer srv.Close()
+
+	items, err := searchPanSou(context.Background(), srv.Client(), srv.URL, "沙丘2")
+	if err != nil {
+		t.Fatalf("searchPanSou error: %v", err)
+	}
+	ranked := rankAndDedupResults(items, &MediaMeta{Query: "沙丘2", Year: "2024"})
+	if len(ranked) != 2 {
+		t.Fatalf("expected CAM filtered leaving 2 items, got %d: %+v", len(ranked), ranked)
+	}
+	if ranked[0].Kind != "115" || ranked[0].Quality != "4K" {
+		t.Fatalf("expected 115 4K instant share to rank #1, got %+v", ranked[0])
+	}
+	if ranked[1].Source != "磁力熊" || ranked[1].SizeBytes < 15<<30 {
+		t.Fatalf("expected clxiong 16.8G magnet as #2, got %+v", ranked[1])
+	}
+}
+
+func TestFindLocalMatches(t *testing.T) {
+	tmp := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmp, "Dune.Part.Two.2024.2160p.WEB-DL"), 0o755)
+	en := true
+	tasks := []config.TaskConfig{
+		{ID: "movie", Name: "电影", Enabled: &en, TargetDir: tmp},
+	}
+	hits := FindLocalMatches(tasks, &MediaMeta{
+		Query:         "沙丘2",
+		Title:         "沙丘2",
+		OriginalTitle: "Dune: Part Two",
+	})
+	if len(hits) != 1 {
+		t.Fatalf("expected 1 local match, got %v", hits)
+	}
+}

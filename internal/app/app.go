@@ -21,8 +21,10 @@ import (
 
 	"strm-gen/internal/alist"
 	"strm-gen/internal/config"
+	"strm-gen/internal/emby"
 	"strm-gen/internal/source"
 	"strm-gen/internal/strm"
+	"strm-gen/internal/wishlist"
 )
 
 // 供 HTTP 层映射状态码的任务控制哨兵错误。
@@ -55,10 +57,12 @@ type App struct {
 	mu             sync.RWMutex
 	cfg            *config.Config
 	alistClient    *alist.Client
+	embyClient     *emby.Client
 	dlHTTPClient   *http.Client
 	subRangeClient *http.Client
 	subAPIClient   *http.Client
 	runner         *strm.Runner
+	wishlistMgr    *wishlist.Manager
 
 	updateMu sync.Mutex // 串行化配置更新（落盘 + 热加载），防止并发 PUT 导致磁盘与内存配置不一致
 
@@ -102,6 +106,7 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 		cancel:         cancel,
 	}
 	a.applyConfig(cfg)
+	a.wishlistMgr = wishlist.NewManager(filepath.Join(filepath.Dir(cfgPath), "wishes.json"), a, log)
 	a.sched.Start()
 	return a, nil
 }
@@ -112,6 +117,7 @@ func (a *App) applyConfig(cfg *config.Config) {
 	defer a.mu.Unlock()
 	a.cfg = cfg
 	a.alistClient = alist.New(cfg.Alist.BaseURL, cfg.Alist.Token, cfg.Alist.WaitTime, cfg.Alist.UserAgent)
+	a.embyClient = emby.New(cfg.Emby.URL, cfg.Emby.APIKey)
 
 	for _, id := range a.entries {
 		a.sched.Remove(id)
@@ -1120,7 +1126,44 @@ func (a *App) Close() {
 	a.closed = true
 	a.mu.Unlock()
 
+	if a.wishlistMgr != nil {
+		a.wishlistMgr.Close()
+	}
 	a.cancel()
 	<-a.sched.Stop().Done()
 	a.wg.Wait()
+}
+
+// Wishlist 返回许愿中心管理器。
+func (a *App) Wishlist() *wishlist.Manager {
+	return a.wishlistMgr
+}
+
+// GetConfig 实现 wishlist.Hooks 接口。
+func (a *App) GetConfig() config.Config {
+	return a.Config()
+}
+
+// GetAlistClient 实现 wishlist.Hooks 接口。
+func (a *App) GetAlistClient() *alist.Client {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.alistClient
+}
+
+// RunTaskSync 实现 wishlist.Hooks 接口，同步执行关联任务增量扫描与字幕补全。
+func (a *App) RunTaskSync(ctx context.Context, taskID string) error {
+	_, err := a.RunTask(ctx, taskID)
+	return err
+}
+
+// RefreshEmby 实现 wishlist.Hooks 接口，通知 Emby 刷新媒体库。
+func (a *App) RefreshEmby(ctx context.Context) error {
+	a.mu.RLock()
+	ec := a.embyClient
+	a.mu.RUnlock()
+	if ec == nil || !ec.Configured() {
+		return nil
+	}
+	return ec.RefreshLibrary(ctx)
 }

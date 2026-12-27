@@ -41,6 +41,12 @@
   let activeLogFilter = 'all';
   let activeLogEvents = [];
   let logPollTimer = null;
+  let wishTargets = [];
+  let wishSearchData = null;
+  let wishSourceFilter = 'all';
+  let wishHistory = [];
+  let wishTargetTouched = false;
+  let wishPollTimer = null;
   const PAGE_SIZE = 10;
 
   const EVENT_BADGE = {
@@ -179,13 +185,16 @@
 
   function switchView(view) {
     currentView = view;
-    ['tasks', 'sources', 'security'].forEach(v => {
+    ['tasks', 'wish', 'sources', 'security'].forEach(v => {
       $(`view-${v}`).classList.toggle('hidden', v !== view);
       $(`view-${v}`).classList.toggle('active', v === view);
     });
     document.querySelectorAll('.nav-item').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.view === view);
     });
+    if (view === 'wish') {
+      loadWishMetaAndHistory().catch(() => {});
+    }
   }
 
   // --- 数据加载与渲染 ---
@@ -198,6 +207,13 @@
 
     $('sub-assrt-token').value = config.subtitle?.assrt_token || '';
     $('sub-wait-ms').value = config.subtitle?.wait_ms || 1500;
+
+    $('wish-pansou-url').value = config.wishlist?.pansou_url || '';
+    $('wish-cookie115').value = config.wishlist?.cookie_115 || '';
+    $('wish-torznab-url').value = config.wishlist?.torznab_url || '';
+    $('wish-torznab-key').value = config.wishlist?.torznab_key || '';
+    $('emby-url').value = config.emby?.url || '';
+    $('emby-key').value = config.emby?.api_key || '';
 
     $('server-listen').value = config.server?.listen || ':8080';
   }
@@ -688,14 +704,182 @@
     pollSlowTimer = setInterval(() => {
       refreshTasks().catch(() => {});
     }, 12000);
+    wishPollTimer = setInterval(() => {
+      const hasActive = wishHistory.some(w => w.status === 'downloading' || w.status === 'scanning' || w.status === 'refreshing');
+      if (currentView === 'wish' && hasActive) {
+        refreshWishList().catch(() => {});
+      }
+    }, 4000);
   }
 
   function stopPolling() {
     clearInterval(pollFastTimer);
     clearInterval(pollSlowTimer);
+    clearInterval(wishPollTimer);
     pollFastTimer = null;
     pollSlowTimer = null;
+    wishPollTimer = null;
     stopLogPolling();
+  }
+
+  // --- 许愿中心 ---
+  const WISH_STATUS_BADGE = {
+    downloading: { label: '115 离线中', cls: 'src-openlist' },
+    scanning: { label: '扫描 STRM & 补中字', cls: 'amber' },
+    refreshing: { label: '刷新 Emby 中', cls: 'amber' },
+    done: { label: '已入库 Emby', cls: 'green' },
+    failed: { label: '失败', cls: 'red' },
+  };
+
+  function populateTargetSelects() {
+    const html = wishTargets.map((t, i) =>
+      `<option value="${i}">${esc(t.label)}</option>`
+    ).join('');
+    $('wish-target').innerHTML = html || '<option value="">请先配置 115 任务</option>';
+    $('paste-target').innerHTML = html || '<option value="">请先配置 115 任务</option>';
+  }
+
+  function autoPickWishTarget(mediaType) {
+    if (wishTargetTouched || !wishTargets.length) return;
+    let idx = -1;
+    if (mediaType === 'tv') {
+      idx = wishTargets.findIndex(t => /tv|剧/i.test(t.task_id + ' ' + t.label));
+    } else if (mediaType === 'movie') {
+      idx = wishTargets.findIndex(t => /movie|电影/i.test(t.task_id + ' ' + t.label));
+    }
+    if (idx >= 0) $('wish-target').value = String(idx);
+  }
+
+  async function loadWishMetaAndHistory() {
+    const [tData, list] = await Promise.all([
+      api('/api/wish/targets'),
+      api('/api/wish/list'),
+    ]);
+    wishTargets = Array.isArray(tData.targets) ? tData.targets : [];
+    populateTargetSelects();
+
+    const pills = [];
+    if (tData.quota?.size) {
+      pills.push(`<span class="badge green">115 剩余 ${esc(tData.quota.size)}</span>`);
+    } else if (tData.quota_error) {
+      pills.push(`<span class="badge red" title="${esc(tData.quota_error)}">115 未就绪</span>`);
+    }
+    pills.push(tData.pansou_configured
+      ? '<span class="badge src-openlist">PanSou 中文聚合已接通</span>'
+      : '<span class="badge gray">PanSou 未配置</span>');
+    pills.push(tData.emby_configured
+      ? '<span class="badge green">Emby 自动刷新已启用</span>'
+      : '<span class="badge gray">Emby 未配置</span>');
+    $('wish-status-pills').innerHTML = pills.join('');
+
+    wishHistory = Array.isArray(list) ? list : [];
+    renderWishHistory();
+  }
+
+  async function refreshWishList() {
+    const list = await api('/api/wish/list');
+    wishHistory = Array.isArray(list) ? list : [];
+    renderWishHistory();
+  }
+
+  function renderWishSearchResults() {
+    if (!wishSearchData) return;
+    const { meta, results = [], source_counts = {}, warnings = [], elapsed_ms = 0 } = wishSearchData;
+
+    const metaEl = $('wish-meta-box');
+    const titleLine = [meta?.title, meta?.original_title && meta.original_title !== meta.title ? `(${meta.original_title})` : '', meta?.year ? `[${meta.year}]` : ''].filter(Boolean).join(' ');
+    const existHTML = meta?.existing_local?.length
+      ? `<div class="wish-dup-alert">⚠️ 本地媒体库疑似已有同名资源：${meta.existing_local.map(x => `<code>${esc(x)}</code>`).join(' ')}</div>`
+      : '<div class="muted" style="font-size:12px">本地媒体库查重：暂未发现同名条目，可放心下载。</div>';
+    const warnHTML = warnings.length
+      ? `<div class="muted" style="font-size:11.5px;margin-top:4px">部分源提示：${esc(warnings.join(' · '))}</div>`
+      : '';
+
+    metaEl.innerHTML = `
+      <div class="wish-meta-top">
+        <strong>${esc(titleLine || meta?.query || '')}</strong>
+        ${meta?.imdb_id ? `<span class="badge src-openlist">${esc(meta.imdb_id)}</span>` : ''}
+        ${meta?.media_type ? `<span class="badge gray">${meta.media_type === 'tv' ? '剧集' : '电影'}</span>` : ''}
+        <span class="muted" style="font-size:12px;margin-left:auto">耗时 ${(elapsed_ms / 1000).toFixed(1)}s · 共 ${results.length} 条去重结果</span>
+      </div>
+      ${existHTML}
+      ${warnHTML}
+    `;
+    metaEl.classList.remove('hidden');
+
+    // 更新筛选计数
+    document.querySelectorAll('#wish-source-filters .pill').forEach(p => {
+      const k = p.dataset.wsrc;
+      const baseLabels = { all: '全部', pan115: '115 秒存', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV 美剧', mikan: '蜜柑动漫' };
+      const cnt = k === 'all' ? results.length : (source_counts[k] || 0);
+      p.textContent = `${baseLabels[k] || k} (${cnt})`;
+      p.classList.toggle('active', k === wishSourceFilter);
+    });
+
+    const visible = wishSourceFilter === 'all' ? results : results.filter(r => r.source_group === wishSourceFilter);
+    $('wish-result-summary').textContent = `当前显示 ${visible.length} 条（已自动过滤枪版并按画质/秒存/热度排序）`;
+    $('wish-results-wrap').classList.remove('hidden');
+
+    const box = $('wish-results-list');
+    if (!visible.length) {
+      box.innerHTML = '<div class="logs-empty">该分类下暂无结果，可切换「全部」或点击上方「去 SkrBT 网页搜」后通过「直贴磁力 / 115链」推送。</div>';
+      return;
+    }
+
+    box.innerHTML = visible.map(r => {
+      const is115 = r.kind === '115';
+      const actionLabel = is115 ? '一键秒存 115' : '推送 115 离线';
+      return `<div class="wish-res-item ${is115 ? 'is-115' : ''}">
+        <div class="wish-res-main">
+          <div class="wish-res-title">${esc(r.title)}</div>
+          <div class="wish-res-meta">
+            <span class="badge ${is115 ? 'green' : 'src-openlist'}">${esc(r.source)}</span>
+            ${r.quality ? `<span class="badge amber">${esc(r.quality)}</span>` : ''}
+            ${r.size_text ? `<span class="stat-pill">${esc(r.size_text)}</span>` : ''}
+            ${r.seeders > 0 ? `<span class="stat-pill ok">做种 ${r.seeders}</span>` : ''}
+            ${(r.tags || []).map(tg => `<span class="badge gray">${esc(tg)}</span>`).join('')}
+            ${r.publish_time ? `<span class="muted" style="font-size:11.5px">${esc(r.publish_time)}</span>` : ''}
+          </div>
+        </div>
+        <div class="wish-res-actions">
+          <button type="button" class="btn ${is115 ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
+          <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制链接">复制</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  function renderWishHistory() {
+    const box = $('wish-history-list');
+    if (!wishHistory.length) {
+      box.innerHTML = '<div class="logs-empty">暂无许愿记录，在上方输入片名搜索或直贴链接即可开始。</div>';
+      return;
+    }
+    box.innerHTML = wishHistory.map(w => {
+      const b = WISH_STATUS_BADGE[w.status] || { label: w.status, cls: 'gray' };
+      const pct = Math.min(100, Math.max(0, Number(w.progress || 0)));
+      const showBar = w.status === 'downloading' || w.status === 'scanning' || w.status === 'refreshing';
+      return `<div class="wish-hist-row">
+        <div class="wish-hist-main">
+          <div class="wish-hist-head">
+            <span class="badge ${b.cls}">${esc(b.label)}</span>
+            <span class="badge gray">${w.kind === '115' ? '115秒存' : '磁力离线'}</span>
+            <strong>${esc(w.title)}</strong>
+          </div>
+          <div class="wish-hist-sub">
+            <span>存放到：<code>${esc(w.target_path)}</code></span>
+            ${w.size_text ? `<span>大小：${esc(w.size_text)}</span>` : ''}
+            <span>时间：${esc(fmtTime(w.created_at))}</span>
+          </div>
+          ${showBar ? `<div class="wish-prog-wrap"><div class="wish-prog-bar" style="width:${pct}%"></div></div>` : ''}
+          ${w.message ? `<div class="wish-hist-msg">${esc(w.message)}</div>` : ''}
+        </div>
+        <div class="wish-hist-actions">
+          ${w.target_task_id && w.status !== 'downloading' ? `<button type="button" class="btn ghost sm" data-wish-retry="${esc(w.id)}" title="重新刷新目录、扫描 STRM 并刷新 Emby">重扫入库</button>` : ''}
+          <button type="button" class="btn danger sm" data-wish-del="${esc(w.id)}">移除</button>
+        </div>
+      </div>`;
+    }).join('');
   }
 
   // --- 实时扫描与更新明细弹窗 ---
@@ -1008,10 +1192,209 @@
           assrt_token: $('sub-assrt-token').value.trim(),
           wait_ms: Math.max(0, parseInt($('sub-wait-ms').value, 10) || 1500),
         };
+        next.emby = {
+          url: $('emby-url').value.trim(),
+          api_key: $('emby-key').value.trim(),
+        };
+        next.wishlist = {
+          pansou_url: $('wish-pansou-url').value.trim(),
+          cookie_115: $('wish-cookie115').value.trim(),
+          torznab_url: $('wish-torznab-url').value.trim(),
+          torznab_key: $('wish-torznab-key').value.trim(),
+        };
       });
       toast('全局配置已保存并热加载');
     } catch (e) {
       toast(e.message, true);
+    }
+  };
+
+  $('btn-test-emby').onclick = async () => {
+    const el = $('emby-test-result');
+    el.classList.remove('hidden');
+    el.className = 'inline-result';
+    el.textContent = '正在测试 Emby 连接…';
+    try {
+      const res = await api('/api/emby/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          url: $('emby-url').value.trim(),
+          api_key: $('emby-key').value.trim(),
+        }),
+      });
+      showInlineResult(el, true, res.message || 'Emby 连接成功');
+    } catch (e) {
+      showInlineResult(el, false, e.message);
+    }
+  };
+
+  // 许愿中心交互
+  $('wish-target').onchange = () => { wishTargetTouched = true; };
+  $('wish-query').oninput = e => {
+    const q = e.target.value.trim();
+    $('wish-skrbt-link').href = q ? `https://skrbtwo.cc/search?keyword=${encodeURIComponent(q)}` : 'https://skrbtwo.cc/';
+  };
+
+  $('wish-search-form').onsubmit = async e => {
+    e.preventDefault();
+    const query = $('wish-query').value.trim();
+    if (!query) {
+      toast('请输入要许愿的片名或剧名', true);
+      return;
+    }
+    const btn = $('btn-wish-search');
+    btn.disabled = true;
+    btn.textContent = '并发搜种中…';
+    wishSourceFilter = 'all';
+    try {
+      wishSearchData = await api('/api/wish/search', {
+        method: 'POST',
+        body: JSON.stringify({ query, category: $('wish-cat').value }),
+      });
+      autoPickWishTarget(wishSearchData.meta?.media_type);
+      renderWishSearchResults();
+      if (!wishSearchData.results?.length) {
+        toast('未搜到结果，可尝试更换关键词或点「去 SkrBT 网页搜」直贴磁力链');
+      }
+    } catch (err) {
+      toast('搜索失败: ' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '搜索资源';
+    }
+  };
+
+  $('wish-source-filters').onclick = e => {
+    const pill = e.target.closest('.pill');
+    if (!pill) return;
+    wishSourceFilter = pill.dataset.wsrc;
+    renderWishSearchResults();
+  };
+
+  $('wish-results-list').onclick = async e => {
+    const btn = e.target.closest('button');
+    if (!btn || !wishSearchData) return;
+    const { wishPick, wishCopy } = btn.dataset;
+    const item = (wishSearchData.results || []).find(r => r.id === (wishPick || wishCopy));
+    if (!item) return;
+
+    if (wishCopy) {
+      try {
+        await navigator.clipboard.writeText(item.url);
+        toast('已复制资源链接');
+      } catch {
+        toast('复制失败，请手动复制', true);
+      }
+      return;
+    }
+    if (wishPick) {
+      const target = wishTargets[parseInt($('wish-target').value, 10)];
+      if (!target) {
+        toast('请先选择存放位置', true);
+        return;
+      }
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = item.kind === '115' ? '正在秒存…' : '提交中…';
+      try {
+        await api('/api/wish/submit', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: item.title,
+            kind: item.kind,
+            source: item.source,
+            url: item.url,
+            password: item.password || '',
+            size_text: item.size_text || '',
+            target_path: target.source_path,
+            target_task_id: target.task_id || '',
+            target_label: target.label,
+          }),
+        });
+        toast(item.kind === '115' ? `已 0 秒秒存到 ${target.source_path}，正在自动入库并刷新 Emby！` : `已推送 115 离线（目标 ${target.source_path}），完成后自动扫库刷新 Emby`);
+        await refreshWishList();
+        btn.textContent = '已提交 ✓';
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+  };
+
+  $('btn-wish-refresh-list').onclick = () => refreshWishList().then(() => toast('已刷新许愿进度')).catch(err => toast(err.message, true));
+
+  $('wish-history-list').onclick = async e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const { wishRetry, wishDel } = btn.dataset;
+    if (wishRetry) {
+      btn.disabled = true;
+      try {
+        await api(`/api/wish/${encodeURIComponent(wishRetry)}/retry`, { method: 'POST' });
+        toast('已重新触发增量扫描与 Emby 刷新');
+        await refreshWishList();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+    } else if (wishDel) {
+      btn.disabled = true;
+      try {
+        await api(`/api/wish/${encodeURIComponent(wishDel)}`, { method: 'DELETE' });
+        await refreshWishList();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+    }
+  };
+
+  // 直贴磁力 / 115 分享链弹窗
+  $('btn-wish-paste').onclick = () => {
+    $('paste-url').value = '';
+    $('paste-pwd').value = '';
+    $('paste-title').value = $('wish-query').value.trim();
+    $('paste-target').value = $('wish-target').value;
+    $('paste-mask').classList.add('show');
+    $('paste-url').focus();
+  };
+  $('btn-paste-close').onclick = () => $('paste-mask').classList.remove('show');
+  $('btn-paste-cancel').onclick = () => $('paste-mask').classList.remove('show');
+  $('paste-mask').onclick = e => { if (e.target === $('paste-mask')) $('paste-mask').classList.remove('show'); };
+  $('btn-paste-submit').onclick = async () => {
+    const url = $('paste-url').value.trim();
+    if (!url) {
+      toast('请粘贴磁力链接或 115 分享链接', true);
+      return;
+    }
+    const target = wishTargets[parseInt($('paste-target').value, 10)];
+    if (!target) {
+      toast('请选择存放位置', true);
+      return;
+    }
+    const btn = $('btn-paste-submit');
+    btn.disabled = true;
+    try {
+      await api('/api/wish/submit', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: $('paste-title').value.trim(),
+          url,
+          password: $('paste-pwd').value.trim(),
+          source: '手动直贴',
+          target_path: target.source_path,
+          target_task_id: target.task_id || '',
+          target_label: target.label,
+        }),
+      });
+      $('paste-mask').classList.remove('show');
+      toast(`已推送到 115（目标 ${target.source_path}），完成后自动入库并刷新 Emby`);
+      await refreshWishList();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
     }
   };
 

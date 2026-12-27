@@ -549,6 +549,133 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 .log-row.kind-created, .log-row.kind-sub_fetched { border-color: var(--accent-soft); }
 .log-row.kind-error { border-color: var(--red-border); background: var(--red-soft); }
+
+/* 许愿中心 */
+.wish-head-badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.wish-search-bar {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  align-items: stretch;
+}
+.wish-search-bar input {
+  flex: 1 1 280px;
+  min-width: 0;
+  padding: 10px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-size: 14px;
+}
+.wish-search-bar input:focus, .wish-search-bar select:focus, .wish-target-bar select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.wish-search-bar select, .wish-target-bar select {
+  padding: 8px 11px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text);
+  font-size: 13.5px;
+}
+.wish-target-bar {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 13px;
+  color: var(--muted);
+}
+.wish-target-bar select { flex: 1 1 220px; max-width: 420px; }
+.wish-meta-box {
+  margin-top: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.wish-meta-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14.5px; }
+.wish-dup-alert {
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--amber-soft);
+  color: var(--amber);
+  font-size: 12.5px;
+  border: 1px solid var(--amber-border);
+}
+.wish-results-toolbar {
+  margin-top: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.wish-results-list {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.wish-res-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.wish-res-item.is-115 { border-color: var(--accent-soft); background: var(--bg-elevated); }
+.wish-res-main { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 6px; }
+.wish-res-title { font-size: 13.5px; font-weight: 600; word-break: break-word; line-height: 1.4; }
+.wish-res-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.wish-res-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.wish-history-list { display: flex; flex-direction: column; gap: 10px; }
+.wish-hist-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.wish-hist-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 5px; }
+.wish-hist-head { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; font-size: 13.5px; }
+.wish-hist-sub { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+.wish-hist-msg { font-size: 12.5px; color: var(--accent); }
+.wish-hist-actions { display: flex; gap: 6px; flex-shrink: 0; }
+.wish-prog-wrap {
+  height: 6px;
+  border-radius: 99px;
+  background: var(--bg-subtle);
+  overflow: hidden;
+  max-width: 360px;
+  margin-top: 2px;
+}
+.wish-prog-bar {
+  height: 100%;
+  background: var(--accent);
+  transition: width 0.3s ease;
+}
+@media (max-width: 680px) {
+  .wish-res-item, .wish-hist-row { flex-direction: column; align-items: stretch; }
+  .wish-res-actions, .wish-hist-actions { justify-content: flex-end; }
+}
 .log-time {
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;

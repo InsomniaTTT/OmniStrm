@@ -1,0 +1,850 @@
+package wishlist
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"strm-gen/internal/cloud115"
+	"strm-gen/internal/config"
+	"strm-gen/internal/source"
+)
+
+// SearchResult 描述聚合搜种返回的单条资源候选（支持 115 分享秒存、磁力离线、电驴离线）。
+type SearchResult struct {
+	ID          string   `json:"id"`
+	Kind        string   `json:"kind"` // "115" | "magnet" | "ed2k"
+	Source      string   `json:"source"`
+	SourceGroup string   `json:"source_group"` // "pan115" | "cn_magnet" | "tpb" | "eztv" | "mikan" | "torznab"
+	Title       string   `json:"title"`
+	URL         string   `json:"url"`
+	Password    string   `json:"password,omitempty"`
+	InfoHash    string   `json:"info_hash,omitempty"`
+	SizeBytes   int64    `json:"size_bytes,omitempty"`
+	SizeText    string   `json:"size_text,omitempty"`
+	Seeders     int      `json:"seeders,omitempty"`
+	Quality     string   `json:"quality,omitempty"` // "4K" | "1080P" | "720P" | ""
+	Tags        []string `json:"tags,omitempty"`
+	PublishTime string   `json:"publish_time,omitempty"`
+	Score       int      `json:"score"`
+}
+
+// SearchResponse 封装完整的多源搜种结果、元数据与各源状态摘要。
+type SearchResponse struct {
+	Meta         *MediaMeta        `json:"meta"`
+	Results      []SearchResult    `json:"results"`
+	SourceCounts map[string]int    `json:"source_counts"`
+	Warnings     []string          `json:"warnings,omitempty"`
+	ElapsedMs    int64             `json:"elapsed_ms"`
+}
+
+// SearchOptions 定义一次聚合搜种请求的参数与外部源配置。
+type SearchOptions struct {
+	Query      string
+	Category   string // "all" | "movie" | "tv" | "anime"
+	PanSouURL  string
+	TorznabURL string
+	TorznabKey string
+	Tasks      []config.TaskConfig
+}
+
+var (
+	reSizeInTitle = regexp.MustCompile(`(?i)[\[\(（\s](\d+(?:\.\d+)?)\s*(TB|GB|GiB|MB|MiB|G|M)[\]\)）\s]?`)
+	reMikanHash   = regexp.MustCompile(`(?i)/([a-f0-9]{40})\.torrent`)
+	reCAMJunk     = regexp.MustCompile(`(?i)(?:^|[^a-z])(hdcam|camrip|hdts|telesync|telecine|tsrip|tc|cam)(?:[^a-z]|$)|枪版|抢先版|清晰版tc`)
+)
+
+// NewIPv4HTTPClient 创建强制走 IPv4 (tcp4) 的 HTTP 客户端，避免 R4S/OpenWrt 上 Cloudflare IPv6 超时问题。
+func NewIPv4HTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   8 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr := &http.Transport{
+		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
+			return dialer.DialContext(ctx, "tcp4", addr)
+		},
+		MaxIdleConns:        32,
+		IdleConnTimeout:     60 * time.Second,
+		TLSHandshakeTimeout: 8 * time.Second,
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+	}
+}
+
+// SearchAll 并发调度中文元数据识别、本地查重与全部已启用搜索源（PanSou / 海盗湾 / EZTV / 蜜柑 RSS / Torznab），
+// 去重并按“115 秒存 / 清晰度 / 中字国语 / 做种热度 / 体积合理度”综合排序返回。
+func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *SearchResponse {
+	start := time.Now()
+	q := strings.TrimSpace(opts.Query)
+	cat := strings.ToLower(strings.TrimSpace(opts.Category))
+	if cat == "" {
+		cat = "all"
+	}
+
+	meta := ResolveMediaMeta(ctx, hc, q)
+	meta.ExistingLocal = FindLocalMatches(opts.Tasks, meta)
+
+	// 构造适合欧美源的英文检索词
+	engQuery := meta.OriginalTitle
+	if engQuery == "" && !hasHan(q) {
+		engQuery = q
+	}
+	if engQuery != "" && meta.Year != "" && !strings.Contains(engQuery, meta.Year) {
+		engQuery = strings.TrimSpace(engQuery + " " + meta.Year)
+	}
+
+	var (
+		mu       sync.Mutex
+		all      []SearchResult
+		warnings []string
+		wg       sync.WaitGroup
+	)
+	addResults := func(items []SearchResult, warn string) {
+		mu.Lock()
+		all = append(all, items...)
+		if warn != "" {
+			warnings = append(warnings, warn)
+		}
+		mu.Unlock()
+	}
+
+	// 1. PanSou（中文磁力 + 115 分享秒存聚合）
+	if psURL := strings.TrimRight(strings.TrimSpace(opts.PanSouURL), "/"); psURL != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			items, err := searchPanSou(pCtx, hc, psURL, q)
+			if err != nil {
+				addResults(nil, "PanSou: "+err.Error())
+				return
+			}
+			addResults(items, "")
+		}()
+	}
+
+	// 2. The Pirate Bay (apibay.org IPv4) —— 欧美电影 & 剧集主力
+	if cat != "anime" && (meta.IMDBID != "" || engQuery != "") {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			items, err := searchPirateBay(pCtx, hc, engQuery, meta.IMDBID, cat)
+			if err != nil {
+				addResults(nil, "海盗湾: "+err.Error())
+				return
+			}
+			addResults(items, "")
+		}()
+	}
+
+	// 3. EZTV —— 欧美剧集单集与分季补充
+	if meta.IMDBID != "" && (cat == "tv" || (cat == "all" && meta.MediaType != "movie")) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			items, err := searchEZTV(pCtx, hc, meta.IMDBID)
+			if err != nil {
+				addResults(nil, "EZTV: "+err.Error())
+				return
+			}
+			addResults(items, "")
+		}()
+	}
+
+	// 4. 蜜柑计划国内镜像 RSS —— 中文动漫 / 日漫剧场版
+	if cat == "anime" || (cat == "all" && hasHan(q)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			items, err := searchMikanime(pCtx, hc, q)
+			if err != nil {
+				// 蜜柑作为补充源，常规电影查不到不刷屏告警
+				if cat == "anime" {
+					addResults(nil, "蜜柑动漫: "+err.Error())
+				}
+				return
+			}
+			addResults(items, "")
+		}()
+	}
+
+	// 5. 可选 Prowlarr / Jackett (标准 Torznab XML)
+	if tzURL := strings.TrimSpace(opts.TorznabURL); tzURL != "" {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+			defer cancel()
+			searchKey := q
+			if engQuery != "" && !hasHan(q) {
+				searchKey = engQuery
+			}
+			items, err := searchTorznab(pCtx, hc, tzURL, opts.TorznabKey, searchKey, meta.IMDBID)
+			if err != nil {
+				addResults(nil, "Torznab: "+err.Error())
+				return
+			}
+			addResults(items, "")
+		}()
+	}
+
+	wg.Wait()
+
+	ranked := rankAndDedupResults(all, meta)
+	counts := map[string]int{}
+	for _, r := range ranked {
+		counts[r.SourceGroup]++
+	}
+	return &SearchResponse{
+		Meta:         meta,
+		Results:      ranked,
+		SourceCounts: counts,
+		Warnings:     warnings,
+		ElapsedMs:    time.Since(start).Milliseconds(),
+	}
+}
+
+func searchPanSou(ctx context.Context, hc *http.Client, baseURL, query string) ([]SearchResult, error) {
+	payload, _ := json.Marshal(map[string]any{
+		"kw":          query,
+		"cloud_types": []string{"115", "magnet", "ed2k"},
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/search", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			MergedByType map[string][]struct {
+				URL      string `json:"url"`
+				Password string `json:"password"`
+				Note     string `json:"note"`
+				Datetime string `json:"datetime"`
+				Source   string `json:"source"`
+			} `json:"merged_by_type"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("解析 JSON 失败: %w", err)
+	}
+
+	var out []SearchResult
+	for kindKey, list := range parsed.Data.MergedByType {
+		k := strings.ToLower(kindKey)
+		if k != "115" && k != "magnet" && k != "ed2k" {
+			continue
+		}
+		for _, it := range list {
+			u := strings.TrimSpace(it.URL)
+			if u == "" {
+				continue
+			}
+			title := strings.TrimSpace(it.Note)
+			if title == "" {
+				title = query
+			}
+			// 截断过长 TG 频道宣传文案，只保留核心首行
+			if idx := strings.IndexAny(title, "\r\n"); idx > 0 {
+				title = strings.TrimSpace(title[:idx])
+			}
+			if len([]rune(title)) > 140 {
+				title = string([]rune(title)[:140]) + "…"
+			}
+
+			sizeBytes := parseSizeFromText(it.Note)
+			srcLabel, srcGroup := formatPanSouSource(it.Source, k)
+			res := SearchResult{
+				Kind:        k,
+				Source:      srcLabel,
+				SourceGroup: srcGroup,
+				Title:       title,
+				URL:         u,
+				Password:    strings.TrimSpace(it.Password),
+				InfoHash:    cloud115.ExtractInfoHash(u),
+				SizeBytes:   sizeBytes,
+				PublishTime: formatShortDate(it.Datetime),
+			}
+			if sizeBytes > 0 {
+				res.SizeText = source.FormatSizeMB(sizeBytes)
+			}
+			out = append(out, res)
+		}
+	}
+	return out, nil
+}
+
+func formatPanSouSource(raw, kind string) (label, group string) {
+	low := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "115" {
+		name := strings.TrimPrefix(raw, "tg:")
+		name = strings.TrimPrefix(name, "plugin:")
+		if name == "" {
+			name = "PanSou"
+		}
+		return "115秒存·" + name, "pan115"
+	}
+	pluginNames := map[string]string{
+		"plugin:clxiong":      "磁力熊",
+		"plugin:clmao":        "磁力猫",
+		"plugin:cldi":         "磁力弟",
+		"plugin:lou1":         "BT之家",
+		"plugin:dygang":       "电影港",
+		"plugin:xb6v":         "新版6v",
+		"plugin:rrbt":         "人人BT",
+		"plugin:dy4k":         "电影4K",
+		"plugin:thepiratebay": "海盗湾",
+		"plugin:nyaa":         "Nyaa",
+		"plugin:zxzj":         "在线之家",
+		"plugin:gaoqing888":   "高清888",
+	}
+	if cn, ok := pluginNames[low]; ok {
+		return cn, "cn_magnet"
+	}
+	clean := strings.TrimPrefix(strings.TrimPrefix(raw, "plugin:"), "tg:")
+	if clean == "" {
+		clean = "中文磁力"
+	}
+	return "PanSou·" + clean, "cn_magnet"
+}
+
+func searchPirateBay(ctx context.Context, hc *http.Client, engQuery, imdbID, cat string) ([]SearchResult, error) {
+	catCode := "200"
+	switch cat {
+	case "movie":
+		catCode = "207"
+	case "tv":
+		catCode = "208"
+	}
+	query := imdbID
+	if query == "" {
+		query = engQuery
+	}
+	items, err := fetchPirateBayOnce(ctx, hc, query, catCode)
+	if err != nil {
+		return nil, err
+	}
+	// 若用指定分类或 IMDB 未命中，回退到 cat=200 + 英文片名
+	if len(items) == 0 && (catCode != "200" || (imdbID != "" && engQuery != "")) {
+		fallbackQ := engQuery
+		if fallbackQ == "" {
+			fallbackQ = imdbID
+		}
+		if retry, rErr := fetchPirateBayOnce(ctx, hc, fallbackQ, "200"); rErr == nil {
+			items = retry
+		}
+	}
+	return items, nil
+}
+
+func fetchPirateBayOnce(ctx context.Context, hc *http.Client, q, catCode string) ([]SearchResult, error) {
+	endpoint := fmt.Sprintf("https://apibay.org/q.php?q=%s&cat=%s", url.QueryEscape(q), url.QueryEscape(catCode))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", config.DefaultUserAgent)
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		ID       string `json:"id"`
+		Name     string `json:"name"`
+		InfoHash string `json:"info_hash"`
+		Seeders  string `json:"seeders"`
+		Size     string `json:"size"`
+		Status   string `json:"status"`
+		Added    string `json:"added"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, err
+	}
+
+	out := make([]SearchResult, 0, len(raw))
+	for _, it := range raw {
+		if it.ID == "0" || len(it.InfoHash) < 32 {
+			continue
+		}
+		seeds, _ := strconv.Atoi(it.Seeders)
+		sz, _ := strconv.ParseInt(it.Size, 10, 64)
+		hash := strings.ToLower(strings.TrimSpace(it.InfoHash))
+		mag := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", hash, url.QueryEscape(it.Name))
+		var tags []string
+		if it.Status == "vip" || it.Status == "trusted" {
+			tags = append(tags, "VIP认证")
+		}
+		pub := ""
+		if ts, err := strconv.ParseInt(it.Added, 10, 64); err == nil && ts > 0 {
+			pub = time.Unix(ts, 0).Format("2006-01-02")
+		}
+		out = append(out, SearchResult{
+			Kind:        "magnet",
+			Source:      "海盗湾 TPB",
+			SourceGroup: "tpb",
+			Title:       strings.TrimSpace(it.Name),
+			URL:         mag,
+			InfoHash:    hash,
+			SizeBytes:   sz,
+			SizeText:    source.FormatSizeMB(sz),
+			Seeders:     seeds,
+			Tags:        tags,
+			PublishTime: pub,
+		})
+	}
+	return out, nil
+}
+
+func searchEZTV(ctx context.Context, hc *http.Client, imdbID string) ([]SearchResult, error) {
+	numID := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(imdbID)), "tt")
+	if numID == "" {
+		return nil, nil
+	}
+	endpoint := fmt.Sprintf("https://eztvx.to/api/get-torrents?imdb_id=%s&limit=40&page=1", url.QueryEscape(numID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", config.DefaultUserAgent)
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	var parsed struct {
+		Torrents []struct {
+			Filename  string `json:"filename"`
+			Hash      string `json:"hash"`
+			MagnetURL string `json:"magnet_url"`
+			SizeBytes string `json:"size_bytes"`
+			Seeds     int    `json:"seeds"`
+			Released  int64  `json:"date_released_unix"`
+		} `json:"torrents"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]SearchResult, 0, len(parsed.Torrents))
+	for _, it := range parsed.Torrents {
+		if it.MagnetURL == "" {
+			continue
+		}
+		sz, _ := strconv.ParseInt(it.SizeBytes, 10, 64)
+		pub := ""
+		if it.Released > 0 {
+			pub = time.Unix(it.Released, 0).Format("2006-01-02")
+		}
+		out = append(out, SearchResult{
+			Kind:        "magnet",
+			Source:      "EZTV 美剧",
+			SourceGroup: "eztv",
+			Title:       strings.TrimSpace(it.Filename),
+			URL:         it.MagnetURL,
+			InfoHash:    strings.ToLower(strings.TrimSpace(it.Hash)),
+			SizeBytes:   sz,
+			SizeText:    source.FormatSizeMB(sz),
+			Seeders:     it.Seeds,
+			PublishTime: pub,
+		})
+	}
+	return out, nil
+}
+
+func searchMikanime(ctx context.Context, hc *http.Client, query string) ([]SearchResult, error) {
+	endpoint := "https://mikanime.tv/RSS/Search?searchstr=" + url.QueryEscape(query)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", config.DefaultUserAgent)
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	var rss struct {
+		Channel struct {
+			Items []struct {
+				Title     string `xml:"title"`
+				Link      string `xml:"link"`
+				PubDate   string `xml:"pubDate"`
+				Enclosure struct {
+					URL    string `xml:"url,attr"`
+					Length int64  `xml:"length,attr"`
+				} `xml:"enclosure"`
+			} `xml:"item"`
+		} `xml:"channel"`
+	}
+	if err := xml.Unmarshal(body, &rss); err != nil {
+		return nil, err
+	}
+	out := make([]SearchResult, 0, len(rss.Channel.Items))
+	for i, it := range rss.Channel.Items {
+		if i >= 25 {
+			break
+		}
+		m := reMikanHash.FindStringSubmatch(it.Enclosure.URL)
+		if len(m) != 2 {
+			continue
+		}
+		hash := strings.ToLower(m[1])
+		mag := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", hash, url.QueryEscape(it.Title))
+		res := SearchResult{
+			Kind:        "magnet",
+			Source:      "蜜柑动漫",
+			SourceGroup: "mikan",
+			Title:       strings.TrimSpace(it.Title),
+			URL:         mag,
+			InfoHash:    hash,
+			SizeBytes:   it.Enclosure.Length,
+			PublishTime: formatShortDate(it.PubDate),
+		}
+		if it.Enclosure.Length > 0 {
+			res.SizeText = source.FormatSizeMB(it.Enclosure.Length)
+		}
+		out = append(out, res)
+	}
+	return out, nil
+}
+
+func searchTorznab(ctx context.Context, hc *http.Client, rawURL, apiKey, query, imdbID string) ([]SearchResult, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	params := u.Query()
+	params.Set("t", "search")
+	if strings.TrimSpace(apiKey) != "" {
+		params.Set("apikey", strings.TrimSpace(apiKey))
+	}
+	if query != "" {
+		params.Set("q", query)
+	}
+	if imdbID != "" {
+		params.Set("imdbid", imdbID)
+	}
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", config.DefaultUserAgent)
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	var rss struct {
+		Channel struct {
+			Items []struct {
+				Title   string `xml:"title"`
+				Link    string `xml:"link"`
+				Size    int64  `xml:"size"`
+				PubDate string `xml:"pubDate"`
+				Attrs   []struct {
+					Name  string `xml:"name,attr"`
+					Value string `xml:"value,attr"`
+				} `xml:"attr"`
+			} `xml:"item"`
+		} `xml:"channel"`
+	}
+	if err := xml.Unmarshal(body, &rss); err != nil {
+		return nil, err
+	}
+	var out []SearchResult
+	for _, it := range rss.Channel.Items {
+		link := strings.TrimSpace(it.Link)
+		seeds := 0
+		hash := ""
+		for _, a := range it.Attrs {
+			switch strings.ToLower(a.Name) {
+			case "magneturl":
+				if strings.HasPrefix(strings.ToLower(a.Value), "magnet:") {
+					link = a.Value
+				}
+			case "infohash":
+				hash = strings.ToLower(strings.TrimSpace(a.Value))
+			case "seeders":
+				seeds, _ = strconv.Atoi(a.Value)
+			}
+		}
+		if hash != "" && !strings.HasPrefix(strings.ToLower(link), "magnet:") {
+			link = fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", hash, url.QueryEscape(it.Title))
+		}
+		if !strings.HasPrefix(strings.ToLower(link), "magnet:") {
+			continue
+		}
+		if hash == "" {
+			hash = cloud115.ExtractInfoHash(link)
+		}
+		res := SearchResult{
+			Kind:        "magnet",
+			Source:      "Torznab",
+			SourceGroup: "torznab",
+			Title:       strings.TrimSpace(it.Title),
+			URL:         link,
+			InfoHash:    hash,
+			SizeBytes:   it.Size,
+			Seeders:     seeds,
+			PublishTime: formatShortDate(it.PubDate),
+		}
+		if it.Size > 0 {
+			res.SizeText = source.FormatSizeMB(it.Size)
+		}
+		out = append(out, res)
+	}
+	return out, nil
+}
+
+func rankAndDedupResults(raw []SearchResult, meta *MediaMeta) []SearchResult {
+	dedup := make(map[string]SearchResult, len(raw))
+	orderKeys := make([]string, 0, len(raw))
+
+	for idx, r := range raw {
+		// 过滤明显枪版（CAM/TS/TC）
+		if reCAMJunk.MatchString(r.Title) {
+			continue
+		}
+		enrichResult(&r, meta)
+
+		key := ""
+		switch {
+		case r.Kind == "115":
+			if code, _, ok := cloud115.ParseShareURL(r.URL, r.Password); ok {
+				key = "115:" + strings.ToLower(code)
+			} else {
+				key = "url:" + strings.ToLower(r.URL)
+			}
+		case r.InfoHash != "":
+			key = "btih:" + strings.ToLower(r.InfoHash)
+		default:
+			key = fmt.Sprintf("raw:%d:%s", idx, strings.ToLower(r.URL))
+		}
+
+		if prev, exists := dedup[key]; exists {
+			if r.Score > prev.Score || (r.Score == prev.Score && r.Seeders > prev.Seeders) {
+				dedup[key] = r
+			}
+			continue
+		}
+		r.ID = fmt.Sprintf("r%d", len(orderKeys)+1)
+		dedup[key] = r
+		orderKeys = append(orderKeys, key)
+	}
+
+	out := make([]SearchResult, 0, len(dedup))
+	for _, k := range orderKeys {
+		out = append(out, dedup[k])
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		if out[i].Score != out[j].Score {
+			return out[i].Score > out[j].Score
+		}
+		if out[i].Seeders != out[j].Seeders {
+			return out[i].Seeders > out[j].Seeders
+		}
+		return out[i].SizeBytes > out[j].SizeBytes
+	})
+	if len(out) > 80 {
+		out = out[:80]
+	}
+	return out
+}
+
+func enrichResult(r *SearchResult, meta *MediaMeta) {
+	low := strings.ToLower(r.Title)
+	pts := 0
+	var tags []string
+	tags = append(tags, r.Tags...)
+
+	if r.Kind == "115" {
+		pts += 45
+		tags = append(tags, "0秒秒存")
+	}
+
+	switch {
+	case strings.Contains(low, "2160p") || strings.Contains(low, "4k") || strings.Contains(low, "uhd"):
+		r.Quality = "4K"
+		pts += 35
+	case strings.Contains(low, "1080p") || strings.Contains(low, "1080i"):
+		r.Quality = "1080P"
+		pts += 25
+	case strings.Contains(low, "720p"):
+		r.Quality = "720P"
+		pts += 10
+	}
+
+	if strings.Contains(low, "dolby vision") || strings.Contains(low, ".dv.") || strings.Contains(low, "杜比视界") {
+		tags = append(tags, "杜比视界")
+		pts += 6
+	} else if strings.Contains(low, "hdr") {
+		tags = append(tags, "HDR")
+		pts += 4
+	}
+	if strings.Contains(low, "remux") {
+		tags = append(tags, "REMUX")
+		pts += 6
+	}
+	if strings.Contains(low, "中字") || strings.Contains(low, "国语") || strings.Contains(low, "双语") ||
+		strings.Contains(low, "简繁") || strings.Contains(low, "chs") || strings.Contains(low, "mandarin") {
+		tags = append(tags, "含中文/国语")
+		pts += 18
+	}
+
+	if r.Kind != "115" {
+		switch {
+		case r.Seeders >= 100:
+			pts += 22
+		case r.Seeders >= 20:
+			pts += 14
+		case r.Seeders >= 5:
+			pts += 7
+		case r.Seeders == 0 && (r.SourceGroup == "tpb" || r.SourceGroup == "eztv"):
+			pts -= 15
+		}
+		for _, tg := range r.Tags {
+			if tg == "VIP认证" {
+				pts += 12
+				break
+			}
+		}
+	}
+
+	// 体积合理性权重：拦截 <300MB 疑似样片/假包；轻微降权 >65GB 蓝光原盘（Remux/WEB-DL 更适合 STRM）
+	if r.SizeBytes > 0 {
+		switch {
+		case r.SizeBytes < 300<<20:
+			pts -= 30
+		case r.SizeBytes > 65<<30:
+			pts -= 8
+		case r.SizeBytes >= 2<<30 && r.SizeBytes <= 35<<30:
+			pts += 8
+		}
+	}
+
+	if meta != nil && meta.Year != "" && strings.Contains(r.Title, meta.Year) {
+		pts += 10
+	}
+
+	r.Tags = dedupStrings(tags)
+	r.Score = pts
+}
+
+func parseSizeFromText(s string) int64 {
+	m := reSizeInTitle.FindStringSubmatch(s)
+	if len(m) != 3 {
+		return 0
+	}
+	val, err := strconv.ParseFloat(m[1], 64)
+	if err != nil || val <= 0 {
+		return 0
+	}
+	unit := strings.ToUpper(m[2])
+	switch unit {
+	case "TB":
+		return int64(val * 1024 * 1024 * 1024 * 1024)
+	case "GB", "GIB", "G":
+		return int64(val * 1024 * 1024 * 1024)
+	case "MB", "MIB", "M":
+		return int64(val * 1024 * 1024)
+	default:
+		return 0
+	}
+}
+
+func formatShortDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if len(s) >= 10 && s[4] == '-' && s[7] == '-' {
+		return s[:10]
+	}
+	for _, layout := range []string{time.RFC3339, time.RFC1123Z, time.RFC1123, "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, s); err == nil {
+			return t.Format("2006-01-02")
+		}
+	}
+	return ""
+}
+
+func dedupStrings(in []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	return out
+}

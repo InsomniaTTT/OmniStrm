@@ -21,7 +21,23 @@ type Config struct {
 	Server   ServerConfig         `yaml:"server" json:"server"`
 	Alist    AlistConfig          `yaml:"alist" json:"alist"`
 	Subtitle SubtitleGlobalConfig `yaml:"subtitle,omitempty" json:"subtitle,omitempty"`
+	Emby     EmbyConfig           `yaml:"emby,omitempty" json:"emby,omitempty"`
+	Wishlist WishlistConfig       `yaml:"wishlist,omitempty" json:"wishlist,omitempty"`
 	Tasks    []TaskConfig         `yaml:"tasks" json:"tasks"`
+}
+
+// EmbyConfig 描述 Emby/Jellyfin 媒体服务器联动配置（用于许愿入库后自动触发媒体库刷新）。
+type EmbyConfig struct {
+	URL    string `yaml:"url,omitempty" json:"url,omitempty"`         // Emby 地址，如 http://192.168.2.1:18096
+	APIKey string `yaml:"api_key,omitempty" json:"api_key,omitempty"` // Emby API Key
+}
+
+// WishlistConfig 描述许愿中心的多源搜索与 115 离线/秒存扩展配置。
+type WishlistConfig struct {
+	PanSouURL  string `yaml:"pansou_url,omitempty" json:"pansou_url,omitempty"`   // 本地 PanSou 服务地址，如 http://192.168.2.1:8888
+	Cookie115  string `yaml:"cookie_115,omitempty" json:"cookie_115,omitempty"`   // 可选独立 115 Cookie；留空时自动复用 Alist 115 Cloud 登录态
+	TorznabURL string `yaml:"torznab_url,omitempty" json:"torznab_url,omitempty"` // 可选 Prowlarr/Jackett Torznab 聚合搜索 URL
+	TorznabKey string `yaml:"torznab_key,omitempty" json:"torznab_key,omitempty"` // 可选 Torznab API Key
 }
 
 // SubtitleGlobalConfig 描述全局在线字幕源（迅雷免配置特征码源 + 可选 Assrt 二级源）与防风控限速参数。
@@ -512,6 +528,21 @@ func (c *Config) Validate() error {
 	if c.Subtitle.WaitMs < 0 || c.Subtitle.WaitMs > 60000 {
 		return fmt.Errorf("subtitle.wait_ms 必须在 0~60000 之间")
 	}
+	if strings.TrimSpace(c.Emby.URL) != "" {
+		if err := ValidateHTTPURL(NormalizeBaseURL(c.Emby.URL)); err != nil {
+			return fmt.Errorf("emby.url 非法: %w", err)
+		}
+	}
+	if strings.TrimSpace(c.Wishlist.PanSouURL) != "" {
+		if err := ValidateHTTPURL(NormalizeBaseURL(c.Wishlist.PanSouURL)); err != nil {
+			return fmt.Errorf("wishlist.pansou_url 非法: %w", err)
+		}
+	}
+	if strings.TrimSpace(c.Wishlist.TorznabURL) != "" {
+		if err := ValidateHTTPURL(NormalizeBaseURL(c.Wishlist.TorznabURL)); err != nil {
+			return fmt.Errorf("wishlist.torznab_url 非法: %w", err)
+		}
+	}
 
 	needAlist := false
 	seen := map[string]bool{}
@@ -797,6 +828,12 @@ func (c *Config) Normalize() {
 	if c.Subtitle.WaitMs < 0 {
 		c.Subtitle.WaitMs = 0
 	}
+	c.Emby.URL = strings.TrimRight(strings.TrimSpace(c.Emby.URL), "/")
+	c.Emby.APIKey = strings.TrimSpace(c.Emby.APIKey)
+	c.Wishlist.PanSouURL = strings.TrimRight(strings.TrimSpace(c.Wishlist.PanSouURL), "/")
+	c.Wishlist.Cookie115 = strings.TrimSpace(c.Wishlist.Cookie115)
+	c.Wishlist.TorznabURL = strings.TrimSpace(c.Wishlist.TorznabURL)
+	c.Wishlist.TorznabKey = strings.TrimSpace(c.Wishlist.TorznabKey)
 
 	for i := range c.Tasks {
 		t := &c.Tasks[i]
