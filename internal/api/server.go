@@ -79,8 +79,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/auth/setup", s.postAuthSetup)
 	s.mux.HandleFunc("POST /api/auth/login", s.postAuthLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.postAuthLogout)
-	// 内置 M3U8 去广告播放代理（由 HMAC 签名鉴权，供 Emby/Infuse 直接拉流）
+	// 内置 M3U8 去广告播放代理（由 HMAC 签名鉴权，供 Emby/Infuse/网页端直接拉流）
 	s.mux.HandleFunc("GET /api/vod/m3u8", s.serveVodM3U8)
+	s.mux.HandleFunc("OPTIONS /api/vod/m3u8", s.serveVodM3U8)
+	s.mux.HandleFunc("GET /api/vod/play.m3u8", s.serveVodM3U8)
+	s.mux.HandleFunc("OPTIONS /api/vod/play.m3u8", s.serveVodM3U8)
 
 	// 受保护业务接口
 	s.mux.HandleFunc("GET /api/config", s.requireAuth(s.getConfig))
@@ -494,6 +497,15 @@ func (s *Server) wishRetry(w http.ResponseWriter, r *http.Request) {
 // --- 内置 TVBox M3U8 去广告代理与 reality TV 追剧接口 ---
 
 func (s *Server) serveVodM3U8(w http.ResponseWriter, r *http.Request) {
+	// 允许 Emby Web (Chrome/Edge/Safari hls.js) 跨端口/跨域名直接拉取 M3U8，实现客户端本地解码
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Range, Origin, Accept, Content-Type")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Type, X-Ads-Stripped")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	q := r.URL.Query()
 	siteKey := strings.TrimSpace(q.Get("site"))
 	vodID := strings.TrimSpace(q.Get("id"))
