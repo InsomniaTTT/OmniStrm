@@ -526,7 +526,7 @@ func (s *Server) serveVodM3U8(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upstream m3u8 error: "+err.Error(), http.StatusBadGateway)
 		return
 	}
-	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Ads-Stripped", strconv.Itoa(dropped))
 	w.WriteHeader(http.StatusOK)

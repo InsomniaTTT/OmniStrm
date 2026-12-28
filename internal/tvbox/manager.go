@@ -470,7 +470,7 @@ func (m *Manager) writeShowToDisk(ctx context.Context, vod VodItem, autoFollow b
 			content = ep.URL
 		} else {
 			sig := SignPlayParams(secret, vod.SiteKey, vod.VodID, ep.Index)
-			content = fmt.Sprintf("%s/api/vod/m3u8?site=%s&id=%s&ep=%d&sig=%s",
+			content = fmt.Sprintf("%s/api/vod/play.m3u8?site=%s&id=%s&ep=%d&sig=%s",
 				proxyBase, url.QueryEscape(vod.SiteKey), url.QueryEscape(vod.VodID), ep.Index, sig)
 		}
 
