@@ -91,6 +91,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/quark/stream", s.serveQuarkStream)
 	s.mux.HandleFunc("HEAD /api/quark/stream", s.serveQuarkStream)
 	s.mux.HandleFunc("OPTIONS /api/quark/stream", s.serveQuarkStream)
+	s.mux.HandleFunc("GET /api/quark/{token}/d/{path...}", s.serveQuarkPathStream)
+	s.mux.HandleFunc("HEAD /api/quark/{token}/d/{path...}", s.serveQuarkPathStream)
+	s.mux.HandleFunc("OPTIONS /api/quark/{token}/d/{path...}", s.serveQuarkPathStream)
 
 	// 受保护业务接口
 	s.mux.HandleFunc("GET /api/config", s.requireAuth(s.getConfig))
@@ -674,6 +677,13 @@ func (s *Server) validQuarkStreamTokens() []string {
 
 func (s *Server) serveQuarkStream(w http.ResponseWriter, r *http.Request) {
 	s.quarkStream.ServeStream(w, r, s.validQuarkStreamTokens()...)
+}
+
+func (s *Server) serveQuarkPathStream(w http.ResponseWriter, r *http.Request) {
+	cfg := s.app.Config()
+	token := r.PathValue("token")
+	rawPath := r.PathValue("path")
+	s.quarkStream.ServeAlistPath(w, r, token, cfg.Alist.BaseURL, cfg.Alist.Token, rawPath, s.validQuarkStreamTokens()...)
 }
 
 func (s *Server) quarkStreamStats(w http.ResponseWriter, r *http.Request) {

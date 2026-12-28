@@ -132,3 +132,73 @@ func TestStreamProxyMultiChunkIntegrityAndRange(t *testing.T) {
 		t.Fatalf("missing X-Quark-Turbo header")
 	}
 }
+
+func TestStreamProxyAlistPath(t *testing.T) {
+	payload := bytes.Repeat([]byte("QUARK4K!"), 64*1024) // 512 KB
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start, end, isRange, err := parseStreamRange(r.Header.Get("Range"), int64(len(payload)))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+		w.Header().Set("Content-Type", "video/mp4")
+		w.Header().Set("Content-Length", strconv.FormatInt(end-start+1, 10))
+		if isRange {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, len(payload)))
+			w.WriteHeader(http.StatusPartialContent)
+		}
+		_, _ = w.Write(payload[start : end+1])
+	}))
+	defer upstream.Close()
+
+	var gotPath string
+	alistMock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]string
+		raw, _ := io.ReadAll(r.Body)
+		if idx := strings.Index(string(raw), `"path":"`); idx != -1 {
+			rest := string(raw)[idx+8:]
+			if end := strings.Index(rest, `"`); end != -1 {
+				gotPath = rest[:end]
+			}
+		}
+		_ = body
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"code":200,"message":"success","data":{"raw_url":%q}}`, upstream.URL+"/file.mp4")
+	}))
+	defer alistMock.Close()
+
+	p := NewStreamProxy(nil)
+	p.allowAnyHost = true
+	tok := DeriveStreamToken("sec")
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/quark/{token}/d/{path...}", func(w http.ResponseWriter, r *http.Request) {
+		p.ServeAlistPath(w, r, r.PathValue("token"), alistMock.URL, "t", r.PathValue("path"), tok)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	// 1. 非 /quark/ 路径应返回 403
+	resp403, err := http.Get(srv.URL + "/api/quark/" + tok + "/d/115/Movie/a.mp4")
+	if err != nil {
+		t.Fatalf("get 403 failed: %v", err)
+	}
+	_ = resp403.Body.Close()
+	if resp403.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for /115 path, got %d", resp403.StatusCode)
+	}
+
+	// 2. 中文+空格编码路径应正确解析并完整返回字节流
+	resp, err := http.Get(srv.URL + "/api/quark/" + tok + "/d/quark/RealityTV/%E4%BA%94%E5%93%88/2026-12-06%20%E7%AC%AC1%E6%9C%9F.mp4")
+	if err != nil {
+		t.Fatalf("get quark path failed: %v", err)
+	}
+	got, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Equal(got, payload) {
+		t.Fatalf("unexpected resp code=%d len=%d", resp.StatusCode, len(got))
+	}
+	if gotPath != "/quark/RealityTV/五哈/2026-12-06 第1期.mp4" {
+		t.Fatalf("decoded alist path mismatch: %q", gotPath)
+	}
+}

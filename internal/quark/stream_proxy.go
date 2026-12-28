@@ -1,11 +1,13 @@
 package quark
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"crypto/tls"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -27,6 +29,7 @@ const (
 	streamMaxRetries       = 3                      // 单分片网络抖动重试次数
 	streamUpstreamUA       = "Lavf/60.3.100"
 	streamMetaCacheTTL     = 30 * time.Minute
+	streamRawURLCacheTTL   = 10 * time.Minute
 )
 
 // DeriveStreamToken 从服务端密钥派生夸克流代理访问令牌（32 位十六进制），避免暴露原始密钥。
@@ -43,6 +46,11 @@ type streamFileMeta struct {
 	TotalSize   int64
 	ContentType string
 	FetchedAt   time.Time
+}
+
+type cachedRawURL struct {
+	URL       string
+	FetchedAt time.Time
 }
 
 // StreamStats 汇总夸克分片流代理的实时运行指标。
@@ -66,6 +74,9 @@ type StreamProxy struct {
 	log           *slog.Logger
 	metaMu        sync.RWMutex
 	metaCache     map[string]streamFileMeta
+	urlMu         sync.RWMutex
+	urlCache      map[string]cachedRawURL
+	alistClient   *http.Client
 	activeStreams atomic.Int64
 	totalBytes    atomic.Int64
 	totalChunks   atomic.Int64
@@ -97,6 +108,8 @@ func NewStreamProxy(logger *slog.Logger) *StreamProxy {
 		globalSem:  make(chan struct{}, streamGlobalMaxWorkers),
 		log:        logger,
 		metaCache:  make(map[string]streamFileMeta),
+		urlCache:   make(map[string]cachedRawURL),
+		alistClient: &http.Client{Timeout: 15 * time.Second},
 	}
 }
 
@@ -348,7 +361,7 @@ type streamChunkRes struct {
 	err  error
 }
 
-// ServeStream 处理播放器的 GET/HEAD/OPTIONS 拉流请求。
+// ServeStream 处理播放器的 GET/HEAD/OPTIONS 拉流请求（通过 ?k=&u= 传入已解析的夸克 CDN 链接）。
 func (p *StreamProxy) ServeStream(w http.ResponseWriter, r *http.Request, validTokens ...string) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
@@ -369,7 +382,99 @@ func (p *StreamProxy) ServeStream(w http.ResponseWriter, r *http.Request, validT
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
+	p.serveResolvedURL(w, r, targetURL)
+}
 
+// ServeAlistPath 通过 Alist 路径（如 /quark/RealityTV/.../*.mp4）实时解析夸克 CDN 直链并分片加速。
+// 让直连 Emby (:18096) 与经过 MediaLinker (:8099/:52741) 的所有客户端都能自动加速。
+func (p *StreamProxy) ServeAlistPath(w http.ResponseWriter, r *http.Request, token, alistBaseURL, alistToken, rawPath string, validTokens ...string) {
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+	w.Header().Set("Access-Control-Allow-Headers", "Range, Origin, Accept, Content-Type")
+	w.Header().Set("Access-Control-Expose-Headers", "Content-Length, Content-Range, Content-Type, Accept-Ranges, X-Quark-Turbo")
+	if r.Method == http.MethodOptions {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+
+	if !VerifyStreamToken(token, validTokens...) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	cleanPath := "/" + strings.TrimLeft(strings.TrimSpace(rawPath), "/")
+	if strings.Contains(cleanPath, "..") || !strings.HasPrefix(strings.ToLower(cleanPath), "/quark/") {
+		http.Error(w, "only /quark/ paths are allowed", http.StatusForbidden)
+		return
+	}
+
+	rawURL, err := p.resolveAlistRawURL(r.Context(), alistBaseURL, alistToken, cleanPath)
+	if err != nil {
+		p.log.Warn("解析夸克 Alist 路径失败", "path", cleanPath, "err", err)
+		http.Error(w, "alist resolve failed: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	targetURL, err := isAllowedQuarkStreamURL(rawURL, p.allowAnyHost)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+	p.serveResolvedURL(w, r, targetURL)
+}
+
+func (p *StreamProxy) resolveAlistRawURL(ctx context.Context, alistBaseURL, alistToken, filePath string) (string, error) {
+	p.urlMu.RLock()
+	if c, ok := p.urlCache[filePath]; ok && time.Since(c.FetchedAt) < streamRawURLCacheTTL {
+		p.urlMu.RUnlock()
+		return c.URL, nil
+	}
+	p.urlMu.RUnlock()
+
+	base := strings.TrimRight(strings.TrimSpace(alistBaseURL), "/")
+	if base == "" {
+		return "", fmt.Errorf("未配置 Alist 地址")
+	}
+	payload, _ := json.Marshal(map[string]string{"path": filePath})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/api/fs/get", bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if strings.TrimSpace(alistToken) != "" {
+		req.Header.Set("Authorization", strings.TrimSpace(alistToken))
+	}
+	resp, err := p.alistClient.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	var out struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Data    struct {
+			RawURL string `json:"raw_url"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&out); err != nil {
+		return "", fmt.Errorf("Alist 响应解析失败: %w", err)
+	}
+	if out.Code != 200 || strings.TrimSpace(out.Data.RawURL) == "" {
+		return "", fmt.Errorf("Alist code=%d msg=%s", out.Code, out.Message)
+	}
+	p.urlMu.Lock()
+	if len(p.urlCache) > 512 {
+		now := time.Now()
+		for k, v := range p.urlCache {
+			if now.Sub(v.FetchedAt) >= streamRawURLCacheTTL {
+				delete(p.urlCache, k)
+			}
+		}
+	}
+	p.urlCache[filePath] = cachedRawURL{URL: out.Data.RawURL, FetchedAt: time.Now()}
+	p.urlMu.Unlock()
+	return out.Data.RawURL, nil
+}
+
+func (p *StreamProxy) serveResolvedURL(w http.ResponseWriter, r *http.Request, targetURL string) {
 	// 清除 http.Server 的 180s WriteTimeout，避免长电影在播放 3 分钟后被强制断开
 	rc := http.NewResponseController(w)
 	_ = rc.SetWriteDeadline(time.Time{})
