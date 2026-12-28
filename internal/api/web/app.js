@@ -523,6 +523,7 @@
     $('t-exts').value = (task?.video_exts || []).join(', ');
     $('t-excludes').value = (task?.exclude_patterns || []).join(', ');
     $('t-enabled').checked = task?.enabled !== false;
+    $('t-clean-ad-names').checked = task?.clean_ad_names !== false;
     $('t-overwrite').checked = !!task?.overwrite;
     $('t-only-new').checked = !!task?.only_new;
     $('t-sync').checked = !!task?.sync_delete;
@@ -618,6 +619,7 @@
       min_video_size_mb: Math.max(0, parseInt($('t-min-size').value, 10) || 0),
       video_exts: $('t-exts').value.split(',').map(s => s.trim()).filter(Boolean),
       exclude_patterns: $('t-excludes').value.split(',').map(s => s.trim()).filter(Boolean),
+      clean_ad_names: $('t-clean-ad-names').checked,
       download: {
         enable: $('t-dl-enable').checked,
         subtitle: $('t-dl-subtitle').checked,

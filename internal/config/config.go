@@ -208,6 +208,7 @@ type TaskConfig struct {
 	VideoExts          []string       `yaml:"video_exts" json:"video_exts"`                                           // 留空使用默认视频后缀
 	MinVideoSizeMB     int            `yaml:"min_video_size_mb,omitempty" json:"min_video_size_mb,omitempty"`         // 最小视频体积（MB），小于此值自动过滤；0 表示不过滤
 	ExcludePatterns    []string       `yaml:"exclude_patterns,omitempty" json:"exclude_patterns,omitempty"`           // 排除关键词或通配符列表（匹配文件名、目录名或相对路径）
+	CleanAdNames       *bool              `yaml:"clean_ad_names,omitempty" json:"clean_ad_names,omitempty"`               // 自动去除本地目录/文件名中的资源站广告前缀，默认 true（不影响 115 播放直链）
 	SyncDelete         bool               `yaml:"sync_delete" json:"sync_delete"`                                         // 删除远端已不存在的本地 strm
 	MinVideosForDelete int                `yaml:"min_videos_for_delete,omitempty" json:"min_videos_for_delete,omitempty"` // 触发 sync_delete 的最低扫描视频数，默认 1
 	OnlyNew            bool               `yaml:"only_new" json:"only_new"`                                               // 仅处理基线后新增/变化的文件
@@ -303,6 +304,11 @@ func (t *TaskConfig) PathReplaceEncodeEnabled() bool {
 // SkipSymlinksEnabled 返回 local_fs 扫描是否跳过符号链接（默认开启）。
 func (t *TaskConfig) SkipSymlinksEnabled() bool {
 	return t.SkipSymlinks == nil || *t.SkipSymlinks
+}
+
+// CleanAdNamesEnabled 返回是否默认去除本地目录与文件名中的网站广告前缀（默认开启）。
+func (t *TaskConfig) CleanAdNamesEnabled() bool {
+	return t.CleanAdNames == nil || *t.CleanAdNames
 }
 
 // MinVideosGuard 返回执行 sync_delete 前要求的最小扫描视频数（最小为 1）。

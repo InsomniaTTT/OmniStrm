@@ -268,6 +268,7 @@ func baselineKeyForVersion(alistCfg config.AlistConfig, t config.TaskConfig, ver
 	t.HTTPAuth = nil
 	t.SentinelFile = ""
 	t.SkipSymlinks = nil
+	t.CleanAdNames = nil
 	t.AutoSubtitle = config.AutoSubtitleConfig{}
 	alistCfg.WaitTime = 0
 	alistCfg.Token = ""
@@ -436,6 +437,7 @@ func (a *App) cloneConfigLocked() config.Config {
 		t.Enabled = copyBoolPtr(t.Enabled)
 		t.URLEncode = copyBoolPtr(t.URLEncode)
 		t.SkipSymlinks = copyBoolPtr(t.SkipSymlinks)
+		t.CleanAdNames = copyBoolPtr(t.CleanAdNames)
 		t.HTTPAuth = t.HTTPAuth.Clone()
 		if len(t.VideoExts) > 0 {
 			t.VideoExts = append([]string(nil), t.VideoExts...)

@@ -312,11 +312,11 @@ func (r *Runner) RunWithOptions(
 				generated[local] = true
 				createdPaths[local] = true
 				if task.AutoSubtitle.Enable {
-					strmRel := strings.TrimSuffix(it.RelPath, path.Ext(it.RelPath)) + ".strm"
+					strmRel := relDisplayPath(task.TargetDir, local)
 					newSubCandidates = append(newSubCandidates, pendingSubItem{
 						localStrm: local,
 						relStrm:   strmRel,
-						videoName: it.Name,
+						videoName: source.CleanAdSegment(it.Name, true),
 						knownSize: it.Size,
 					})
 				}
@@ -331,8 +331,7 @@ func (r *Runner) RunWithOptions(
 			case err != nil:
 				tracker.Emit(EventError, it.RelPath, "生成 STRM 失败: "+err.Error())
 			case ok:
-				strmRel := strings.TrimSuffix(it.RelPath, path.Ext(it.RelPath)) + ".strm"
-				tracker.Emit(EventCreated, strmRel, source.FormatSizeMB(it.Size))
+				tracker.Emit(EventCreated, relDisplayPath(task.TargetDir, local), source.FormatSizeMB(it.Size))
 			}
 		}(item)
 		return nil
@@ -561,8 +560,11 @@ func (r *Runner) downloadOne(ctx context.Context, src source.Source, task config
 	return true, nil
 }
 
-// relLocalPath 计算条目在目标目录下的本地路径，先规范化再复核目标边界，防止嵌套 ".." 绕过。
+// relLocalPath 计算条目在目标目录下的本地路径，先按配置清理资源站广告前缀，再规范化并复核目标边界，防止嵌套 ".." 绕过。
 func relLocalPath(task config.TaskConfig, relSlash string) (string, error) {
+	if task.CleanAdNamesEnabled() {
+		relSlash = source.CleanAdRelPath(relSlash)
+	}
 	rel := filepath.Clean(filepath.FromSlash(strings.TrimLeft(relSlash, "/")))
 	if rel == "" || rel == "." || source.IsPathTraversal(rel) || filepath.IsAbs(rel) {
 		return "", fmt.Errorf("非法相对路径 %q", relSlash)

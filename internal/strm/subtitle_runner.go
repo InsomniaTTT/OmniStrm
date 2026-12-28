@@ -357,18 +357,18 @@ func inferVideoNameFromStrm(localStrmPath, streamTarget string) string {
 		if u, err := url.Parse(streamTarget); err == nil && u.Path != "" {
 			if unescaped, uErr := url.PathUnescape(path.Base(u.Path)); uErr == nil && unescaped != "" && unescaped != "/" {
 				if ext := strings.ToLower(path.Ext(unescaped)); ext != "" && ext != ".strm" {
-					return unescaped
+					return source.CleanAdSegment(unescaped, true)
 				}
 			}
 		}
 	} else if streamTarget != "" {
 		base := filepath.Base(streamTarget)
 		if ext := strings.ToLower(filepath.Ext(base)); ext != "" && ext != ".strm" {
-			return base
+			return source.CleanAdSegment(base, true)
 		}
 	}
 	stem := strings.TrimSuffix(filepath.Base(localStrmPath), filepath.Ext(localStrmPath))
-	return stem + ".mkv"
+	return source.CleanAdSegment(stem, false) + ".mkv"
 }
 
 func relDisplayPath(rootDir, fullPath string) string {
