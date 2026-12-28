@@ -170,6 +170,37 @@ func FetchDetail(ctx context.Context, hc *http.Client, site config.TVBoxSite, vo
 	return &items[0], nil
 }
 
+// FetchDetailsBatch 批量拉取同一站点多个 vod_id 的详情（按 20 个一批，大幅加速追更同步）。
+func FetchDetailsBatch(ctx context.Context, hc *http.Client, site config.TVBoxSite, vodIDs []string) ([]VodItem, error) {
+	if len(vodIDs) == 0 {
+		return nil, nil
+	}
+	var all []VodItem
+	const chunkSize = 20
+	for i := 0; i < len(vodIDs); i += chunkSize {
+		end := i + chunkSize
+		if end > len(vodIDs) {
+			end = len(vodIDs)
+		}
+		u, err := buildCMSURL(site.API, map[string]string{
+			"ac":  "detail",
+			"ids": strings.Join(vodIDs[i:end], ","),
+		})
+		if err != nil {
+			continue
+		}
+		items, err := fetchCMSItems(ctx, hc, site, u)
+		if err != nil {
+			if len(all) == 0 && i == 0 {
+				return nil, err
+			}
+			continue
+		}
+		all = append(all, items...)
+	}
+	return all, nil
+}
+
 // TestSite 测试单个 CMS 采集源是否返回合法 JSON 数据。
 func TestSite(ctx context.Context, hc *http.Client, site config.TVBoxSite) (int, error) {
 	u, err := buildCMSURL(site.API, map[string]string{"ac": "list"})

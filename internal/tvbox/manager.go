@@ -234,29 +234,50 @@ func (m *Manager) SyncNow(ctx context.Context, includeAutoLatest bool) (*SyncSum
 	sum := &SyncSummary{}
 	cfg := m.hooks.GetConfig()
 
-	// 1. 追更已有剧集的新更新集数
+	// 1. 按站点批量追更已有剧集的新更新集数（一次请求查 20 部，避免逐部串行耗时）
 	tracked := m.ListTracked()
+	bySite := map[string][]*TrackedShow{}
 	for _, s := range tracked {
 		if !s.AutoFollow {
 			continue
 		}
+		sc := s
+		bySite[s.SiteKey] = append(bySite[s.SiteKey], &sc)
+	}
+	checkedKeys := map[string]bool{}
+	for siteKey, list := range bySite {
 		if err := ctx.Err(); err != nil {
 			return sum, err
 		}
-		site, ok := m.findSite(s.SiteKey)
+		site, ok := m.findSite(siteKey)
 		if !ok {
 			continue
 		}
-		sum.CheckedShows++
-		vod, err := FetchDetail(ctx, m.hc, site, s.VodID)
+		ids := make([]string, 0, len(list))
+		byID := make(map[string]*TrackedShow, len(list))
+		for _, s := range list {
+			ids = append(ids, s.VodID)
+			byID[s.VodID] = s
+			sum.CheckedShows++
+		}
+		batchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		vods, err := FetchDetailsBatch(batchCtx, m.hc, site, ids)
+		cancel()
 		if err != nil {
-			m.log.Debug("TVBox 追更检查失败", "show", s.Title, "err", err)
+			m.log.Debug("TVBox 批量追更检查失败", "site", site.Name, "err", err)
 			continue
 		}
-		_, addedEps, wErr := m.writeShowToDisk(ctx, *vod, s.AutoFollow, s.AddedBy)
-		if wErr == nil && addedEps > 0 {
-			sum.NewEpisodes += addedEps
-			m.log.Info("TVBox 追更发现新集", "show", s.Title, "new_eps", addedEps)
+		for _, vod := range vods {
+			s := byID[vod.VodID]
+			if s == nil {
+				continue
+			}
+			checkedKeys[s.Key] = true
+			_, addedEps, wErr := m.writeShowToDisk(ctx, vod, s.AutoFollow, s.AddedBy)
+			if wErr == nil && addedEps > 0 {
+				sum.NewEpisodes += addedEps
+				m.log.Info("TVBox 追更发现新集", "show", s.Title, "new_eps", addedEps)
+			}
 		}
 	}
 
@@ -311,6 +332,10 @@ func (m *Manager) SyncNow(ctx context.Context, includeAutoLatest bool) (*SyncSum
 					m.mu.Unlock()
 					if !existsKey && existingTitles[normT] {
 						continue // 已有其他源收录同名剧集，跳过重复建目录
+					}
+					if checkedKeys[key] {
+						syncedThisRound++
+						continue // 刚在追更阶段检查过，无需重复落盘
 					}
 
 					_, addedEps, wErr := m.writeShowToDisk(ctx, vod, true, "auto_sync")
@@ -410,11 +435,11 @@ func (m *Manager) writeShowToDisk(ctx context.Context, vod VodItem, autoFollow b
 		_ = writeFileAtomic(nfoPath, buildTVShowNFO(vod))
 	}
 
-	// 2. 下载海报封面 poster.jpg（若尚未下载）
+	// 2. 下载海报封面 poster.jpg（仅首次入库或集数变化时尝试，超时控制在 5s 避免拖慢整轮同步）
 	posterPath := filepath.Join(showDir, "poster.jpg")
-	if vod.Pic != "" {
+	if vod.Pic != "" && (existing == nil || existing.EpisodeCount != len(vod.Episodes)) {
 		if _, err := os.Stat(posterPath); os.IsNotExist(err) {
-			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			pCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 			_ = m.downloadPoster(pCtx, vod.Pic, posterPath)
 			cancel()
 		}
