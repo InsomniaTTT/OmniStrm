@@ -32,13 +32,14 @@ var webFS embed.FS
 
 // Server 是 HTTP 服务。
 type Server struct {
-	app      *app.App
-	mux      *http.ServeMux
-	handler  http.Handler
-	sessions *auth.SessionManager
-	limiter  *auth.LoginLimiter
-	loginSem chan struct{}
-	envAuth  envAuthConfig
+	app         *app.App
+	mux         *http.ServeMux
+	handler     http.Handler
+	sessions    *auth.SessionManager
+	limiter     *auth.LoginLimiter
+	loginSem    chan struct{}
+	envAuth     envAuthConfig
+	quarkStream *quark.StreamProxy
 
 	authMu       sync.Mutex
 	authRevision uint64
@@ -47,12 +48,13 @@ type Server struct {
 // New 创建 HTTP API 服务并初始化会话、限流与安全响应头中间件。
 func New(a *app.App) *Server {
 	s := &Server{
-		app:      a,
-		mux:      http.NewServeMux(),
-		sessions: auth.NewSessionManager(),
-		limiter:  auth.NewLoginLimiter(),
-		loginSem: make(chan struct{}, 4),
-		envAuth:  loadEnvAuth(),
+		app:         a,
+		mux:         http.NewServeMux(),
+		sessions:    auth.NewSessionManager(),
+		limiter:     auth.NewLoginLimiter(),
+		loginSem:    make(chan struct{}, 4),
+		envAuth:     loadEnvAuth(),
+		quarkStream: quark.NewStreamProxy(nil),
 	}
 	s.routes()
 	s.handler = withSecurityHeaders(s.mux)
@@ -85,6 +87,10 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("OPTIONS /api/vod/m3u8", s.serveVodM3U8)
 	s.mux.HandleFunc("GET /api/vod/play.m3u8", s.serveVodM3U8)
 	s.mux.HandleFunc("OPTIONS /api/vod/play.m3u8", s.serveVodM3U8)
+	// 内置夸克分片并发流加速代理（由派生令牌 + *.drive.quark.cn 白名单鉴权，纯内存透传不转码）
+	s.mux.HandleFunc("GET /api/quark/stream", s.serveQuarkStream)
+	s.mux.HandleFunc("HEAD /api/quark/stream", s.serveQuarkStream)
+	s.mux.HandleFunc("OPTIONS /api/quark/stream", s.serveQuarkStream)
 
 	// 受保护业务接口
 	s.mux.HandleFunc("GET /api/config", s.requireAuth(s.getConfig))
@@ -105,6 +111,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("PUT /api/wish/{id}/follow", s.requireAuth(s.wishSetFollow))
 	s.mux.HandleFunc("POST /api/wish/follow-now", s.requireAuth(s.wishFollowNow))
 	s.mux.HandleFunc("GET /api/quark/status", s.requireAuth(s.quarkStatus))
+	s.mux.HandleFunc("GET /api/quark/stream/stats", s.requireAuth(s.quarkStreamStats))
 	s.mux.HandleFunc("POST /api/quark/qr/start", s.requireAuth(s.quarkQRStart))
 	s.mux.HandleFunc("POST /api/quark/qr/confirm", s.requireAuth(s.quarkQRConfirm))
 	s.mux.HandleFunc("POST /api/quark/webqr/start", s.requireAuth(s.quarkWebQRStart))
@@ -652,6 +659,25 @@ func (s *Server) quarkQRConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) validQuarkStreamTokens() []string {
+	var tokens []string
+	if sec := s.app.TVBox().EffectiveSecret(); sec != "" {
+		tokens = append(tokens, quark.DeriveStreamToken(sec))
+	}
+	if s.envAuth.setupToken != "" {
+		tokens = append(tokens, quark.DeriveStreamToken(s.envAuth.setupToken))
+	}
+	return tokens
+}
+
+func (s *Server) serveQuarkStream(w http.ResponseWriter, r *http.Request) {
+	s.quarkStream.ServeStream(w, r, s.validQuarkStreamTokens()...)
+}
+
+func (s *Server) quarkStreamStats(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.quarkStream.Stats())
 }
 
 // --- 内置 TVBox M3U8 去广告代理与 reality TV 追剧接口 ---
