@@ -23,7 +23,34 @@ type Config struct {
 	Subtitle SubtitleGlobalConfig `yaml:"subtitle,omitempty" json:"subtitle,omitempty"`
 	Emby     EmbyConfig           `yaml:"emby,omitempty" json:"emby,omitempty"`
 	Wishlist WishlistConfig       `yaml:"wishlist,omitempty" json:"wishlist,omitempty"`
+	TVBox    TVBoxConfig          `yaml:"tvbox,omitempty" json:"tvbox,omitempty"`
 	Tasks    []TaskConfig         `yaml:"tasks" json:"tasks"`
+}
+
+// TVBoxConfig 描述内置于 strm-gen 的 TVBox 苹果 CMS 采集源、M3U8 去广告代理与 reality TV 追更配置。
+type TVBoxConfig struct {
+	TargetDir    string           `yaml:"target_dir,omitempty" json:"target_dir,omitempty"`         // 输出目录，默认 /data/strm/reality TV
+	ProxyMode    string           `yaml:"proxy_mode,omitempty" json:"proxy_mode,omitempty"`         // "proxy"（默认：内置 M3U8 去广告代理）| "direct"（原始直链）
+	ProxyBaseURL string           `yaml:"proxy_base_url,omitempty" json:"proxy_base_url,omitempty"` // 写入 .strm 的代理基址，如 http://192.168.2.1:15000
+	ProxySecret  string           `yaml:"proxy_secret,omitempty" json:"proxy_secret,omitempty"`     // 可选 HMAC 签名密钥（留空自动派生）
+	AutoSync     TVBoxAutoSyncCfg `yaml:"auto_sync,omitempty" json:"auto_sync,omitempty"`           // 定时自动同步最新综艺/热播剧（只增不删）
+	Sites        []TVBoxSite      `yaml:"sites,omitempty" json:"sites,omitempty"`                   // 苹果 CMS JSON 采集源列表
+}
+
+// TVBoxAutoSyncCfg 描述定时自动同步最新热门综艺/剧集的策略（严格只增不删，永不自动删除旧资源）。
+type TVBoxAutoSyncCfg struct {
+	Enable      bool     `yaml:"enable,omitempty" json:"enable,omitempty"`             // 是否开启定时自动同步
+	Categories  []string `yaml:"categories,omitempty" json:"categories,omitempty"`     // 分类关键词，如 ["综艺", "真人秀"]
+	Limit       int      `yaml:"limit,omitempty" json:"limit,omitempty"`               // 每次最多同步最新 N 部，默认 30
+	RecentHours int      `yaml:"recent_hours,omitempty" json:"recent_hours,omitempty"` // 最近多少小时内更新，默认 168（7天）
+}
+
+// TVBoxSite 表示单个苹果 CMS JSON 采集源（type=1，免网盘 Token）。
+type TVBoxSite struct {
+	Key     string `yaml:"key" json:"key"`
+	Name    string `yaml:"name" json:"name"`
+	API     string `yaml:"api" json:"api"`
+	Enabled bool   `yaml:"enabled" json:"enabled"`
 }
 
 // EmbyConfig 描述 Emby/Jellyfin 媒体服务器联动配置（用于许愿入库后自动触发媒体库刷新）。
@@ -549,6 +576,22 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("wishlist.torznab_url 非法: %w", err)
 		}
 	}
+	if strings.TrimSpace(c.TVBox.ProxyBaseURL) != "" {
+		if err := ValidateHTTPURL(NormalizeBaseURL(c.TVBox.ProxyBaseURL)); err != nil {
+			return fmt.Errorf("tvbox.proxy_base_url 非法: %w", err)
+		}
+	}
+	if pm := strings.ToLower(strings.TrimSpace(c.TVBox.ProxyMode)); pm != "" && pm != "proxy" && pm != "direct" {
+		return fmt.Errorf("tvbox.proxy_mode 非法 %q（可选 proxy / direct）", c.TVBox.ProxyMode)
+	}
+	for i, s := range c.TVBox.Sites {
+		if strings.TrimSpace(s.Key) == "" || strings.TrimSpace(s.API) == "" {
+			return fmt.Errorf("tvbox.sites[%d]: key 与 api 不能为空", i)
+		}
+		if err := ValidateHTTPURL(strings.TrimSpace(s.API)); err != nil {
+			return fmt.Errorf("tvbox.sites[%d].api 非法: %w", i, err)
+		}
+	}
 
 	needAlist := false
 	seen := map[string]bool{}
@@ -840,6 +883,18 @@ func (c *Config) Normalize() {
 	c.Wishlist.Cookie115 = strings.TrimSpace(c.Wishlist.Cookie115)
 	c.Wishlist.TorznabURL = strings.TrimSpace(c.Wishlist.TorznabURL)
 	c.Wishlist.TorznabKey = strings.TrimSpace(c.Wishlist.TorznabKey)
+	c.TVBox.TargetDir = strings.TrimSpace(c.TVBox.TargetDir)
+	if c.TVBox.TargetDir != "" {
+		c.TVBox.TargetDir = filepath.Clean(c.TVBox.TargetDir)
+	}
+	c.TVBox.ProxyMode = strings.ToLower(strings.TrimSpace(c.TVBox.ProxyMode))
+	c.TVBox.ProxyBaseURL = strings.TrimRight(strings.TrimSpace(c.TVBox.ProxyBaseURL), "/")
+	c.TVBox.ProxySecret = strings.TrimSpace(c.TVBox.ProxySecret)
+	for i := range c.TVBox.Sites {
+		c.TVBox.Sites[i].Key = strings.TrimSpace(c.TVBox.Sites[i].Key)
+		c.TVBox.Sites[i].Name = strings.TrimSpace(c.TVBox.Sites[i].Name)
+		c.TVBox.Sites[i].API = strings.TrimSpace(c.TVBox.Sites[i].API)
+	}
 
 	for i := range c.Tasks {
 		t := &c.Tasks[i]

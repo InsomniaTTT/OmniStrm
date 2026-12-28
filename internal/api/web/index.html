@@ -100,6 +100,10 @@
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
             <span>许愿中心</span>
           </button>
+          <button type="button" class="nav-item" data-view="tvbox">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
+            <span>reality TV</span>
+          </button>
           <button type="button" class="nav-item" data-view="sources">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.13H21a2 2 0 0 1 0 4h-.09c-.63.11-1.14.53-1.51 1.13z"/></svg>
             <span>数据源连接</span>
@@ -239,6 +243,95 @@
           </div>
           <div id="wish-history-list" class="wish-history-list">
             <div class="logs-empty">暂无许愿记录，在上方输入片名搜索或直贴链接即可开始。</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 1.8：reality TV（TVBox 在线追剧 + 内置去广告代理） -->
+      <section id="view-tvbox" class="view hidden">
+        <div class="page-head">
+          <div>
+            <h2>reality TV · TVBox 追剧</h2>
+            <p class="muted">内置免网盘 Token 苹果 CMS 采集源 + M3U8 自动去广告代理；只增不删，永不自动清理旧节目</p>
+          </div>
+          <div class="wish-head-badges">
+            <button type="button" class="btn primary sm" id="btn-tvbox-sync">立即追更 &amp; 同步最新综艺</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <form id="tvbox-search-form" class="wish-search-bar">
+            <input id="tvbox-query" type="search" placeholder="输入综艺、真人秀或剧集名称（如：花儿与少年、歌手、奔跑吧、神之珠）…" autocomplete="off">
+            <button type="submit" class="btn primary" id="btn-tvbox-search">搜索在线源</button>
+          </form>
+          <div id="tvbox-search-warn" class="muted hidden" style="font-size:12px;margin-top:8px"></div>
+          <div id="tvbox-results-list" class="tvbox-grid hidden"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>已入库 reality TV 节目（<span id="tvbox-tracked-count">0</span> 部）</h3>
+              <p class="muted">已开启追更的节目每小时自动检查新期/新集并刷新 Emby；过期旧节目绝不自动删除，需清理时在此手动点移除</p>
+            </div>
+            <button type="button" class="btn ghost sm" id="btn-tvbox-reload">刷新列表</button>
+          </div>
+          <div id="tvbox-tracked-list" class="wish-history-list">
+            <div class="logs-empty">暂无已入库节目，点击右上角「立即追更 &amp; 同步最新综艺」或在上方搜索加入。</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3>自动上新策略与采集源设置</h3>
+              <p class="muted">全部内置于 strm-gen 运行，无需网盘 Token；支持按分类定时自动同步最新节目或导入 GitHub TVBox 配置</p>
+            </div>
+            <button type="button" class="btn primary sm" id="btn-tvbox-save-cfg">保存 TVBox 设置</button>
+          </div>
+          <div class="form-grid">
+            <div class="field full">
+              <label class="checkbox-inline">
+                <input type="checkbox" id="tvbox-autosync-enable">
+                <span><strong>定时自动同步最新热门节目（每 2 小时，只增不删）</strong> — 自动拉取下方分类近 7 天新更新节目写入 reality TV 并刷新 Emby</span>
+              </label>
+            </div>
+            <div class="field">
+              <label for="tvbox-autosync-cats">自动同步分类关键词（逗号分隔）</label>
+              <input id="tvbox-autosync-cats" placeholder="综艺, 真人秀">
+              <span class="hint">可按需追加如「国产剧, 大陆剧, 韩国剧」</span>
+            </div>
+            <div class="field">
+              <label for="tvbox-autosync-limit">单轮同步上限（部）</label>
+              <input id="tvbox-autosync-limit" type="number" min="1" max="200" placeholder="30">
+            </div>
+            <div class="field">
+              <label for="tvbox-target-dir">本地 STRM 输出目录</label>
+              <input id="tvbox-target-dir" placeholder="/data/strm/reality TV">
+            </div>
+            <div class="field">
+              <label for="tvbox-proxy-mode">播放去广告模式</label>
+              <select id="tvbox-proxy-mode">
+                <option value="proxy">内置 M3U8 去广告代理（推荐：自动剔除插播广告）</option>
+                <option value="direct">原始直链模式（不经代理，原样写入 .m3u8）</option>
+              </select>
+            </div>
+            <div class="field full">
+              <label for="tvbox-proxy-base">代理基址（写入 .strm 的 strm-gen 地址）</label>
+              <input id="tvbox-proxy-base" placeholder="http://192.168.2.1:15000">
+              <span class="hint">内网 Emby 播放默认填 http://192.168.2.1:15000，视频流仍直连 CDN，R4S 零转码开销</span>
+            </div>
+            <div class="field full divider-top">
+              <label for="tvbox-import-url">从开源 TVBox JSON 链接批量导入采集源（可选）</label>
+              <div class="input-with-action">
+                <input id="tvbox-import-url" placeholder="https://raw.githubusercontent.com/.../config.json">
+                <button type="button" class="btn ghost sm" id="btn-tvbox-import">解析导入</button>
+              </div>
+            </div>
+            <div class="field full">
+              <label>当前苹果 CMS JSON 采集源列表</label>
+              <div id="tvbox-sites-list" class="tvbox-sites-list"></div>
+            </div>
           </div>
         </div>
       </section>

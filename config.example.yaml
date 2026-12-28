@@ -31,6 +31,17 @@ wishlist:
   torznab_url: ""          # 可选 Prowlarr/Jackett Torznab 聚合 API URL
   torznab_key: ""          # 可选 Torznab API Key
 
+# 可选内置 TVBox 追剧源（免网盘 Token，内置 M3U8 去广告代理，只增不删）
+tvbox:
+  target_dir: "/data/strm/reality TV"
+  proxy_mode: "proxy"      # proxy（内置去广告代理）| direct（原始直链）
+  proxy_base_url: "http://192.168.2.1:15000"
+  auto_sync:
+    enable: true
+    categories: ["综艺", "真人秀"]
+    limit: 30
+    recent_hours: 168
+
 tasks:
   # =========================================================================
   # 示例 1：数据源 A（openlist）—— 保持与 openlist-strm 完全一致

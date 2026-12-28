@@ -24,6 +24,7 @@ import (
 	"strm-gen/internal/emby"
 	"strm-gen/internal/source"
 	"strm-gen/internal/strm"
+	"strm-gen/internal/tvbox"
 	"strm-gen/internal/wishlist"
 )
 
@@ -63,6 +64,7 @@ type App struct {
 	subAPIClient   *http.Client
 	runner         *strm.Runner
 	wishlistMgr    *wishlist.Manager
+	tvboxMgr       *tvbox.Manager
 
 	updateMu sync.Mutex // 串行化配置更新（落盘 + 热加载），防止并发 PUT 导致磁盘与内存配置不一致
 
@@ -107,6 +109,7 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 	}
 	a.applyConfig(cfg)
 	a.wishlistMgr = wishlist.NewManager(filepath.Join(filepath.Dir(cfgPath), "wishes.json"), a, log)
+	a.tvboxMgr = tvbox.NewManager(filepath.Join(filepath.Dir(cfgPath), "tvbox_shows.json"), a, log)
 	a.sched.Start()
 	return a, nil
 }
@@ -432,6 +435,12 @@ func cloneAuthConfig(a config.AuthConfig) config.AuthConfig {
 func (a *App) cloneConfigLocked() config.Config {
 	cp := *a.cfg
 	cp.Server.Auth = cloneAuthConfig(a.cfg.Server.Auth)
+	if len(a.cfg.TVBox.AutoSync.Categories) > 0 {
+		cp.TVBox.AutoSync.Categories = append([]string(nil), a.cfg.TVBox.AutoSync.Categories...)
+	}
+	if len(a.cfg.TVBox.Sites) > 0 {
+		cp.TVBox.Sites = append([]config.TVBoxSite(nil), a.cfg.TVBox.Sites...)
+	}
 	cp.Tasks = make([]config.TaskConfig, len(a.cfg.Tasks))
 	for i, t := range a.cfg.Tasks {
 		t.Enabled = copyBoolPtr(t.Enabled)
@@ -1131,6 +1140,9 @@ func (a *App) Close() {
 	if a.wishlistMgr != nil {
 		a.wishlistMgr.Close()
 	}
+	if a.tvboxMgr != nil {
+		a.tvboxMgr.Close()
+	}
 	a.cancel()
 	<-a.sched.Stop().Done()
 	a.wg.Wait()
@@ -1139,6 +1151,11 @@ func (a *App) Close() {
 // Wishlist 返回许愿中心管理器。
 func (a *App) Wishlist() *wishlist.Manager {
 	return a.wishlistMgr
+}
+
+// TVBox 返回内置 reality TV 采集与去广告代理管理器。
+func (a *App) TVBox() *tvbox.Manager {
+	return a.tvboxMgr
 }
 
 // GetConfig 实现 wishlist.Hooks 接口。

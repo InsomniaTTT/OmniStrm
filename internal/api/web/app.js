@@ -47,6 +47,8 @@
   let wishHistory = [];
   let wishTargetTouched = false;
   let wishPollTimer = null;
+  let tvboxState = null;
+  let tvboxSearchResults = [];
   const PAGE_SIZE = 10;
 
   const EVENT_BADGE = {
@@ -185,7 +187,7 @@
 
   function switchView(view) {
     currentView = view;
-    ['tasks', 'wish', 'sources', 'security'].forEach(v => {
+    ['tasks', 'wish', 'tvbox', 'sources', 'security'].forEach(v => {
       $(`view-${v}`).classList.toggle('hidden', v !== view);
       $(`view-${v}`).classList.toggle('active', v === view);
     });
@@ -194,6 +196,8 @@
     });
     if (view === 'wish') {
       loadWishMetaAndHistory().catch(() => {});
+    } else if (view === 'tvbox') {
+      loadTVBoxState().catch(() => {});
     }
   }
 
@@ -884,6 +888,94 @@
     }).join('');
   }
 
+  // --- reality TV (TVBox 追剧) ---
+  async function loadTVBoxState() {
+    tvboxState = await api('/api/tvbox/state');
+    $('tvbox-autosync-enable').checked = !!tvboxState.auto_sync?.enable;
+    $('tvbox-autosync-cats').value = (tvboxState.auto_sync?.categories || ['综艺', '真人秀']).join(', ');
+    $('tvbox-autosync-limit').value = tvboxState.auto_sync?.limit || 30;
+    $('tvbox-target-dir').value = tvboxState.target_dir || '/data/strm/reality TV';
+    $('tvbox-proxy-mode').value = tvboxState.proxy_mode || 'proxy';
+    $('tvbox-proxy-base').value = tvboxState.proxy_base_url || 'http://192.168.2.1:15000';
+    renderTVBoxSites();
+    renderTVBoxTracked();
+  }
+
+  function renderTVBoxSites() {
+    const sites = tvboxState?.sites || [];
+    const box = $('tvbox-sites-list');
+    box.innerHTML = sites.map((s, idx) => `<div class="tvbox-site-row">
+      <label class="checkbox-inline" style="min-width:120px">
+        <input type="checkbox" data-tvsite-toggle="${idx}" ${s.enabled ? 'checked' : ''}>
+        <strong>${esc(s.name)}</strong>
+      </label>
+      <code class="tvbox-site-api">${esc(s.api)}</code>
+      <button type="button" class="btn ghost sm" data-tvsite-test="${idx}">测试</button>
+    </div>`).join('');
+  }
+
+  function renderTVBoxTracked() {
+    const list = tvboxState?.tracked || [];
+    $('tvbox-tracked-count').textContent = list.length;
+    const box = $('tvbox-tracked-list');
+    if (!list.length) {
+      box.innerHTML = '<div class="logs-empty">暂无已入库节目，点击右上角「立即追更 &amp; 同步最新综艺」或在上方搜索加入。</div>';
+      return;
+    }
+    box.innerHTML = list.map(s => `<div class="wish-hist-row">
+      ${s.pic ? `<img class="tvbox-thumb" src="${esc(s.pic)}" alt="" loading="lazy">` : ''}
+      <div class="wish-hist-main">
+        <div class="wish-hist-head">
+          <span class="badge ${s.auto_follow ? 'green' : 'gray'}">${s.auto_follow ? '自动追更中' : '已暂停追更'}</span>
+          ${s.type_name ? `<span class="badge src-openlist">${esc(s.type_name)}</span>` : ''}
+          <strong>${esc(s.title)}</strong>
+          ${s.year ? `<span class="muted" style="font-size:12px">(${esc(s.year)})</span>` : ''}
+        </div>
+        <div class="wish-hist-sub">
+          <span>已入库 <strong>${s.episode_count}</strong> 集/期</span>
+          ${s.remarks ? `<span>${esc(s.remarks)}</span>` : ''}
+          <span>来源：${esc(s.site_name)}</span>
+          <span>目录：<code>${esc(s.folder_name)}</code></span>
+          <span>同步：${esc(fmtTime(s.last_sync_at))}</span>
+        </div>
+      </div>
+      <div class="wish-hist-actions">
+        <button type="button" class="btn ghost sm" data-tvshow-follow="${esc(s.key)}" data-next-follow="${s.auto_follow ? '0' : '1'}">${s.auto_follow ? '暂停追更' : '开启追更'}</button>
+        <button type="button" class="btn danger sm" data-tvshow-del="${esc(s.key)}" data-tvshow-title="${esc(s.title)}">移除并删目录</button>
+      </div>
+    </div>`).join('');
+  }
+
+  function renderTVBoxSearchResults() {
+    const box = $('tvbox-results-list');
+    box.classList.remove('hidden');
+    if (!tvboxSearchResults.length) {
+      box.innerHTML = '<div class="logs-empty" style="grid-column:1/-1">未在当前采集源搜到该节目，可尝试缩短关键词或在下方启用更多备用源。</div>';
+      return;
+    }
+    const trackedKeys = new Set((tvboxState?.tracked || []).map(x => x.key));
+    box.innerHTML = tvboxSearchResults.slice(0, 40).map((it, idx) => {
+      const k = `${it.site_key.toLowerCase()}:${it.vod_id}`;
+      const added = trackedKeys.has(k);
+      return `<div class="tvbox-card">
+        ${it.pic ? `<img class="tvbox-poster" src="${esc(it.pic)}" alt="" loading="lazy">` : '<div class="tvbox-poster tvbox-poster-empty">无封面</div>'}
+        <div class="tvbox-card-body">
+          <div class="tvbox-card-title">${esc(it.title)}</div>
+          <div class="wish-res-meta">
+            <span class="badge src-openlist">${esc(it.site_name)}</span>
+            ${it.type_name ? `<span class="badge gray">${esc(it.type_name)}</span>` : ''}
+            ${it.year ? `<span class="badge gray">${esc(it.year)}</span>` : ''}
+            <span class="stat-pill ok">${it.ep_count} 集/期</span>
+          </div>
+          ${it.remarks ? `<div class="muted" style="font-size:12px">${esc(it.remarks)}</div>` : ''}
+          <div class="tvbox-card-foot">
+            <button type="button" class="btn ${added ? 'ghost' : 'primary'} sm" data-tvadd-idx="${idx}">${added ? '更新集数 ✓' : '加入 reality TV'}</button>
+          </div>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
   // --- 实时扫描与更新明细弹窗 ---
   function stopLogPolling() {
     clearInterval(logPollTimer);
@@ -1397,6 +1489,188 @@
       toast(err.message, true);
     } finally {
       btn.disabled = false;
+    }
+  };
+
+  // reality TV (TVBox) 交互
+  $('tvbox-search-form').onsubmit = async e => {
+    e.preventDefault();
+    const query = $('tvbox-query').value.trim();
+    if (!query) {
+      toast('请输入综艺或剧集名称', true);
+      return;
+    }
+    const btn = $('btn-tvbox-search');
+    btn.disabled = true;
+    btn.textContent = '搜索中…';
+    try {
+      const res = await api('/api/tvbox/search', { method: 'POST', body: JSON.stringify({ query }) });
+      tvboxSearchResults = Array.isArray(res.results) ? res.results : [];
+      const warnEl = $('tvbox-search-warn');
+      if (res.warnings?.length) {
+        warnEl.textContent = '部分源提示：' + res.warnings.join(' · ');
+        warnEl.classList.remove('hidden');
+      } else {
+        warnEl.classList.add('hidden');
+      }
+      renderTVBoxSearchResults();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '搜索在线源';
+    }
+  };
+
+  $('tvbox-results-list').onclick = async e => {
+    const btn = e.target.closest('button[data-tvadd-idx]');
+    if (!btn) return;
+    const item = tvboxSearchResults[parseInt(btn.dataset.tvaddIdx, 10)];
+    if (!item) return;
+    btn.disabled = true;
+    btn.textContent = '正在入库…';
+    try {
+      const res = await api('/api/tvbox/add', {
+        method: 'POST',
+        body: JSON.stringify({ site_key: item.site_key, vod_id: item.vod_id, auto_follow: true }),
+      });
+      toast(`已加入 reality TV（${res.show?.title || item.title}，新增 ${res.new_episodes} 集并已通知 Emby 刷新）`);
+      await loadTVBoxState();
+      renderTVBoxSearchResults();
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = '加入 reality TV';
+    }
+  };
+
+  $('btn-tvbox-sync').onclick = async () => {
+    const btn = $('btn-tvbox-sync');
+    btn.disabled = true;
+    btn.textContent = '正在同步最新综艺与追更…';
+    try {
+      const sum = await api('/api/tvbox/sync', { method: 'POST' });
+      toast(`同步完成：检查追更 ${sum.checked_shows} 部，新入库 ${sum.added_shows} 部，新增 ${sum.new_episodes} 集/期`);
+      await loadTVBoxState();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '立即追更 & 同步最新综艺';
+    }
+  };
+
+  $('btn-tvbox-reload').onclick = () => loadTVBoxState().then(() => toast('已刷新列表')).catch(err => toast(err.message, true));
+
+  $('tvbox-tracked-list').onclick = async e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const { tvshowFollow, nextFollow, tvshowDel, tvshowTitle } = btn.dataset;
+    if (tvshowFollow) {
+      btn.disabled = true;
+      try {
+        await api(`/api/tvbox/shows/${encodeURIComponent(tvshowFollow)}/follow`, {
+          method: 'PUT',
+          body: JSON.stringify({ auto_follow: nextFollow === '1' }),
+        });
+        await loadTVBoxState();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+    } else if (tvshowDel) {
+      if (!confirm(`确定手动移除「${tvshowTitle}」并删除其在 reality TV 下的本地 STRM 目录？`)) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/tvbox/shows/${encodeURIComponent(tvshowDel)}?delete_files=1`, { method: 'DELETE' });
+        toast('已移除并通知 Emby 刷新');
+        await loadTVBoxState();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+    }
+  };
+
+  $('tvbox-sites-list').onclick = async e => {
+    const testBtn = e.target.closest('button[data-tvsite-test]');
+    if (testBtn && tvboxState?.sites) {
+      const s = tvboxState.sites[parseInt(testBtn.dataset.tvsiteTest, 10)];
+      if (!s) return;
+      testBtn.disabled = true;
+      testBtn.textContent = '测速中…';
+      try {
+        const res = await api('/api/tvbox/test', { method: 'POST', body: JSON.stringify(s) });
+        toast(`${s.name}：${res.message}`);
+      } catch (err) {
+        toast(`${s.name} 不可用：${err.message}`, true);
+      } finally {
+        testBtn.disabled = false;
+        testBtn.textContent = '测试';
+      }
+    }
+  };
+
+  $('tvbox-sites-list').onchange = e => {
+    const cb = e.target.closest('input[data-tvsite-toggle]');
+    if (!cb || !tvboxState?.sites) return;
+    const idx = parseInt(cb.dataset.tvsiteToggle, 10);
+    if (tvboxState.sites[idx]) tvboxState.sites[idx].enabled = cb.checked;
+  };
+
+  $('btn-tvbox-import').onclick = async () => {
+    const url = $('tvbox-import-url').value.trim();
+    if (!url) {
+      toast('请输入开源 TVBox JSON 配置链接', true);
+      return;
+    }
+    const btn = $('btn-tvbox-import');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/tvbox/import', { method: 'POST', body: JSON.stringify({ url }) });
+      const existing = tvboxState?.sites || [];
+      const seen = new Set(existing.map(x => x.api.toLowerCase().replace(/\/+$/, '')));
+      let added = 0;
+      for (const s of (res.sites || [])) {
+        const norm = s.api.toLowerCase().replace(/\/+$/, '');
+        if (!seen.has(norm)) {
+          existing.push(s);
+          seen.add(norm);
+          added++;
+        }
+      }
+      tvboxState.sites = existing;
+      renderTVBoxSites();
+      toast(`已解析 ${res.count} 个 CMS 源（新增 ${added} 个），请点「保存 TVBox 设置」生效`);
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  $('btn-tvbox-save-cfg').onclick = async () => {
+    try {
+      const cats = $('tvbox-autosync-cats').value.split(',').map(s => s.trim()).filter(Boolean);
+      await updateConfig(next => {
+        next.tvbox = {
+          ...(next.tvbox || {}),
+          target_dir: $('tvbox-target-dir').value.trim() || '/data/strm/reality TV',
+          proxy_mode: $('tvbox-proxy-mode').value || 'proxy',
+          proxy_base_url: $('tvbox-proxy-base').value.trim(),
+          auto_sync: {
+            enable: $('tvbox-autosync-enable').checked,
+            categories: cats.length ? cats : ['综艺', '真人秀'],
+            limit: Math.max(1, parseInt($('tvbox-autosync-limit').value, 10) || 30),
+            recent_hours: 168,
+          },
+          sites: tvboxState?.sites || [],
+        };
+      });
+      await loadTVBoxState();
+      toast('TVBox 设置已保存并热加载');
+    } catch (err) {
+      toast(err.message, true);
     }
   };
 

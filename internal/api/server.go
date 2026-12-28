@@ -22,6 +22,7 @@ import (
 	"strm-gen/internal/emby"
 	"strm-gen/internal/source"
 	"strm-gen/internal/strm"
+	"strm-gen/internal/tvbox"
 	"strm-gen/internal/wishlist"
 )
 
@@ -78,6 +79,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/auth/setup", s.postAuthSetup)
 	s.mux.HandleFunc("POST /api/auth/login", s.postAuthLogin)
 	s.mux.HandleFunc("POST /api/auth/logout", s.postAuthLogout)
+	// 内置 M3U8 去广告播放代理（由 HMAC 签名鉴权，供 Emby/Infuse 直接拉流）
+	s.mux.HandleFunc("GET /api/vod/m3u8", s.serveVodM3U8)
 
 	// 受保护业务接口
 	s.mux.HandleFunc("GET /api/config", s.requireAuth(s.getConfig))
@@ -95,6 +98,14 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/wish/list", s.requireAuth(s.wishList))
 	s.mux.HandleFunc("DELETE /api/wish/{id}", s.requireAuth(s.wishDelete))
 	s.mux.HandleFunc("POST /api/wish/{id}/retry", s.requireAuth(s.wishRetry))
+	s.mux.HandleFunc("GET /api/tvbox/state", s.requireAuth(s.tvboxState))
+	s.mux.HandleFunc("POST /api/tvbox/search", s.requireAuth(s.tvboxSearch))
+	s.mux.HandleFunc("POST /api/tvbox/add", s.requireAuth(s.tvboxAdd))
+	s.mux.HandleFunc("POST /api/tvbox/sync", s.requireAuth(s.tvboxSync))
+	s.mux.HandleFunc("PUT /api/tvbox/shows/{key}/follow", s.requireAuth(s.tvboxSetFollow))
+	s.mux.HandleFunc("DELETE /api/tvbox/shows/{key}", s.requireAuth(s.tvboxRemove))
+	s.mux.HandleFunc("POST /api/tvbox/import", s.requireAuth(s.tvboxImport))
+	s.mux.HandleFunc("POST /api/tvbox/test", s.requireAuth(s.tvboxTestSite))
 	s.mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.postAuthPassword))
 	s.mux.HandleFunc("PUT /api/auth/settings", s.requireAuth(s.putAuthSettings))
 
@@ -478,6 +489,243 @@ func (s *Server) wishRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "retrying"})
+}
+
+// --- 内置 TVBox M3U8 去广告代理与 reality TV 追剧接口 ---
+
+func (s *Server) serveVodM3U8(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	siteKey := strings.TrimSpace(q.Get("site"))
+	vodID := strings.TrimSpace(q.Get("id"))
+	epIdx, _ := strconv.Atoi(strings.TrimSpace(q.Get("ep")))
+	sig := strings.TrimSpace(q.Get("sig"))
+	if siteKey == "" || vodID == "" || epIdx <= 0 {
+		http.Error(w, "invalid vod params", http.StatusBadRequest)
+		return
+	}
+	if !tvbox.VerifyPlayParams(s.app.TVBox().EffectiveSecret(), siteKey, vodID, epIdx, sig) {
+		http.Error(w, "invalid signature", http.StatusForbidden)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	m3u8Text, dropped, err := s.app.TVBox().ServeCleanM3U8(ctx, siteKey, vodID, epIdx)
+	if err != nil {
+		http.Error(w, "upstream m3u8 error: "+err.Error(), http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Ads-Stripped", strconv.Itoa(dropped))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte(m3u8Text))
+}
+
+func (s *Server) tvboxState(w http.ResponseWriter, r *http.Request) {
+	cfg := s.app.Config()
+	mgr := s.app.TVBox()
+	cats := cfg.TVBox.AutoSync.Categories
+	if len(cats) == 0 {
+		cats = tvbox.DefaultAutoSyncCategories()
+	}
+	limit := cfg.TVBox.AutoSync.Limit
+	if limit <= 0 {
+		limit = 30
+	}
+	hours := cfg.TVBox.AutoSync.RecentHours
+	if hours <= 0 {
+		hours = 168
+	}
+	proxyMode := cfg.TVBox.ProxyMode
+	if proxyMode == "" {
+		proxyMode = "proxy"
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"target_dir":     mgr.EffectiveTargetDir(),
+		"proxy_mode":     proxyMode,
+		"proxy_base_url": cfg.TVBox.ProxyBaseURL,
+		"auto_sync": map[string]any{
+			"enable":       cfg.TVBox.AutoSync.Enable,
+			"categories":   cats,
+			"limit":        limit,
+			"recent_hours": hours,
+		},
+		"sites":   mgr.EffectiveSites(),
+		"tracked": mgr.ListTracked(),
+	})
+}
+
+func (s *Server) tvboxSearch(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		Query string `json:"query"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	if strings.TrimSpace(req.Query) == "" {
+		writeError(w, http.StatusBadRequest, "请输入综艺或剧集名称")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	results, warnings := s.app.TVBox().Search(ctx, req.Query)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"results":  results,
+		"warnings": warnings,
+	})
+}
+
+func (s *Server) tvboxAdd(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		SiteKey    string `json:"site_key"`
+		VodID      string `json:"vod_id"`
+		AutoFollow *bool  `json:"auto_follow"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	follow := req.AutoFollow == nil || *req.AutoFollow
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	show, newEps, err := s.app.TVBox().AddByID(ctx, req.SiteKey, req.VodID, follow)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"show":         show,
+		"new_episodes": newEps,
+	})
+}
+
+func (s *Server) tvboxSync(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	includeAuto := true
+	if r.URL.Query().Get("auto") == "0" {
+		includeAuto = false
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	sum, err := s.app.TVBox().SyncNow(ctx, includeAuto)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+func (s *Server) tvboxSetFollow(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		AutoFollow bool `json:"auto_follow"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体非法")
+		return
+	}
+	key, _ := url.PathUnescape(r.PathValue("key"))
+	show, ok := s.app.TVBox().SetFollow(key, req.AutoFollow)
+	if !ok {
+		writeError(w, http.StatusNotFound, "未找到该剧集")
+		return
+	}
+	writeJSON(w, http.StatusOK, show)
+}
+
+func (s *Server) tvboxRemove(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	key, _ := url.PathUnescape(r.PathValue("key"))
+	delFiles := r.URL.Query().Get("delete_files") != "0"
+	if err := s.app.TVBox().RemoveShow(key, delFiles); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) tvboxImport(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		URL string `json:"url"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil || strings.TrimSpace(req.URL) == "" {
+		writeError(w, http.StatusBadRequest, "请提供有效的 TVBox JSON 配置地址")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	sites, err := s.app.TVBox().ImportSites(ctx, req.URL)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"sites": sites, "count": len(sites)})
+}
+
+func (s *Server) tvboxTestSite(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var site config.TVBoxSite
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&site); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体非法")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	total, err := s.app.TVBox().TestSite(ctx, site)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "total": total, "message": fmt.Sprintf("连通正常，共 %d 部资源", total)})
 }
 
 // --- helpers ---

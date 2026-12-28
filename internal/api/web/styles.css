@@ -676,6 +676,66 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .wish-res-item, .wish-hist-row { flex-direction: column; align-items: stretch; }
   .wish-res-actions, .wish-hist-actions { justify-content: flex-end; }
 }
+
+/* reality TV (TVBox) */
+.tvbox-grid {
+  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 10px;
+}
+.tvbox-card {
+  display: flex;
+  gap: 11px;
+  padding: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.tvbox-poster {
+  width: 72px;
+  height: 100px;
+  object-fit: cover;
+  border-radius: 7px;
+  flex-shrink: 0;
+  background: var(--bg-subtle);
+}
+.tvbox-poster-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  color: var(--muted);
+}
+.tvbox-thumb {
+  width: 44px;
+  height: 60px;
+  object-fit: cover;
+  border-radius: 6px;
+  flex-shrink: 0;
+  background: var(--bg-subtle);
+}
+.tvbox-card-body {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.tvbox-card-title { font-weight: 600; font-size: 13.5px; line-height: 1.35; }
+.tvbox-card-foot { margin-top: auto; padding-top: 4px; }
+.tvbox-sites-list { display: flex; flex-direction: column; gap: 6px; }
+.tvbox-site-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+.tvbox-site-api { flex: 1 1 220px; font-size: 12px; }
 .log-time {
   color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
