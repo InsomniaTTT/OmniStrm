@@ -45,15 +45,16 @@ type VodItem struct {
 }
 
 // DefaultSites 返回在 R4S 上实测直连可用的 7 个免 Token 开源苹果 CMS JSON 采集源。
+// 注：红牛/豪华/爱奇艺采集的分片 CDN 使用 :65 端口，会被 Safari/Chrome 浏览器拦截（仅 Infuse 等原生客户端可播），故默认关闭。
 func DefaultSites() []config.TVBoxSite {
 	return []config.TVBoxSite{
 		{Key: "mdzy", Name: "魔都资源", API: "https://www.mdzyapi.com/api.php/provide/vod/", Enabled: true},
-		{Key: "hnzy", Name: "红牛资源", API: "https://www.hongniuzy2.com/api.php/provide/vod/", Enabled: true},
-		{Key: "tyzy", Name: "天涯资源", API: "https://tyyszy.com/api.php/provide/vod/", Enabled: true},
 		{Key: "gszy", Name: "光速资源", API: "https://api.guangsuapi.com/api.php/provide/vod/", Enabled: true},
-		{Key: "hhzy", Name: "豪华资源", API: "https://hhzyapi.com/api.php/provide/vod/", Enabled: true},
-		{Key: "360zy", Name: "360资源", API: "https://360zy.com/api.php/provide/vod/", Enabled: false},
-		{Key: "iqiyi", Name: "爱奇艺采集", API: "https://iqiyizyapi.com/api.php/provide/vod/", Enabled: false},
+		{Key: "tyzy", Name: "天涯资源", API: "https://tyyszy.com/api.php/provide/vod/", Enabled: true},
+		{Key: "hnzy", Name: "红牛资源（:65端口/仅Infuse）", API: "https://www.hongniuzy2.com/api.php/provide/vod/", Enabled: false},
+		{Key: "hhzy", Name: "豪华资源（:65端口/仅Infuse）", API: "https://hhzyapi.com/api.php/provide/vod/", Enabled: false},
+		{Key: "iqiyi", Name: "爱奇艺采集（:65端口/仅Infuse）", API: "https://iqiyizyapi.com/api.php/provide/vod/", Enabled: false},
+		{Key: "360zy", Name: "360资源（备用）", API: "https://360zy.com/api.php/provide/vod/", Enabled: false},
 	}
 }
 
