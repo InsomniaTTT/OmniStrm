@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -379,6 +380,99 @@ func (m *Manager) ServeCleanM3U8(ctx context.Context, siteKey, vodID string, epI
 	}
 	targetM3U8 := eps[epIdx-1].URL
 	return FetchCleanM3U8(ctx, m.hc, targetM3U8)
+}
+
+// PreviewEpisodeItem 是试播弹窗分集下拉选项。
+type PreviewEpisodeItem struct {
+	Index int    `json:"index"`
+	Name  string `json:"name"`
+}
+
+// PreviewResult 返回单集试播地址与源流诊断信息（供用户入库前确认能否在当前浏览器直播）。
+type PreviewResult struct {
+	PlayURL       string               `json:"play_url"`
+	EpisodeIndex  int                  `json:"episode_index"`
+	EpisodeName   string               `json:"episode_name"`
+	TotalEpisodes int                  `json:"total_episodes"`
+	Episodes      []PreviewEpisodeItem `json:"episodes"`
+	AdsStripped   int                  `json:"ads_stripped"`
+	Segments      int                  `json:"segments"`
+	Encrypted     bool                 `json:"encrypted"`
+	TSHost        string               `json:"ts_host,omitempty"`
+	Warning       string               `json:"warning,omitempty"`
+}
+
+// PreviewEpisode 预检指定集数的 M3U8 清单并返回签名后的同源相对试播链接。
+func (m *Manager) PreviewEpisode(ctx context.Context, siteKey, vodID string, epIdx int) (*PreviewResult, error) {
+	if epIdx <= 0 {
+		epIdx = 1
+	}
+	eps, err := m.getCachedEpisodes(ctx, siteKey, vodID)
+	if err != nil {
+		return nil, err
+	}
+	if len(eps) == 0 {
+		return nil, fmt.Errorf("该节目暂无可播放的 M3U8 集数")
+	}
+	if epIdx > len(eps) {
+		epIdx = 1
+	}
+	cleaned, dropped, err := FetchCleanM3U8(ctx, m.hc, eps[epIdx-1].URL)
+	if err != nil {
+		return nil, err
+	}
+
+	var encrypted bool
+	var tsHost, warning string
+	segments := 0
+	for _, raw := range strings.Split(cleaned, "\n") {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "#EXT-X-KEY:") && !strings.Contains(strings.ToUpper(line), "METHOD=NONE") {
+			encrypted = true
+		}
+		if !strings.HasPrefix(line, "#") {
+			segments++
+			if tsHost == "" {
+				if u, uErr := url.Parse(line); uErr == nil && u.Host != "" {
+					tsHost = u.Host
+					if portStr := u.Port(); portStr != "" {
+						if p, pErr := strconv.Atoi(portStr); pErr == nil && p > 0 && p < 1024 && p != 80 && p != 443 {
+							warning = fmt.Sprintf("视频分片使用非标低端口 :%d，部分浏览器（如 Safari）可能拦截", p)
+						}
+					}
+				}
+			}
+		}
+	}
+
+	maxList := len(eps)
+	if maxList > 60 {
+		maxList = 60
+	}
+	epItems := make([]PreviewEpisodeItem, 0, maxList)
+	for i := 0; i < maxList; i++ {
+		epItems = append(epItems, PreviewEpisodeItem{Index: eps[i].Index, Name: eps[i].Name})
+	}
+
+	sig := SignPlayParams(m.EffectiveSecret(), siteKey, vodID, epIdx)
+	playURL := fmt.Sprintf("/api/vod/play.m3u8?site=%s&id=%s&ep=%d&sig=%s",
+		url.QueryEscape(siteKey), url.QueryEscape(vodID), epIdx, sig)
+
+	return &PreviewResult{
+		PlayURL:       playURL,
+		EpisodeIndex:  epIdx,
+		EpisodeName:   eps[epIdx-1].Name,
+		TotalEpisodes: len(eps),
+		Episodes:      epItems,
+		AdsStripped:   dropped,
+		Segments:      segments,
+		Encrypted:     encrypted,
+		TSHost:        tsHost,
+		Warning:       warning,
+	}, nil
 }
 
 func (m *Manager) getCachedEpisodes(ctx context.Context, siteKey, vodID string) ([]Episode, error) {

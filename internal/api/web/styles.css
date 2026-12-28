@@ -901,6 +901,55 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .toast.show { opacity: 0.96; transform: translateX(-50%) translateY(0); }
 .toast.err { background: var(--red); color: var(--on-accent); }
 
+/* reality TV 试播测试弹窗 */
+.tvbox-card-foot { display: flex; gap: 8px; flex-wrap: wrap; }
+.tvbox-preview-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.tvbox-preview-select {
+  max-width: 240px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  color: var(--text);
+  font-size: 13px;
+}
+.tvbox-preview-badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.tvbox-preview-status {
+  margin-top: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  color: var(--text);
+}
+.tvbox-preview-status.ok { border-color: var(--green); color: var(--green); }
+.tvbox-preview-status.warn { border-color: #d97706; color: #d97706; }
+.tvbox-preview-status.err { border-color: var(--red); color: var(--red); }
+.tvbox-preview-stage {
+  margin-top: 10px;
+  background: #000;
+  border-radius: 10px;
+  overflow: hidden;
+}
+.tvbox-preview-video {
+  display: block;
+  width: 100%;
+  max-height: 440px;
+  background: #000;
+}
+
 @media (max-width: 1000px) {
   .account-user { display: none; }
   .nav-list { margin-left: 2vw; gap: 18px; }

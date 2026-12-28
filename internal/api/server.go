@@ -103,6 +103,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/wish/{id}/retry", s.requireAuth(s.wishRetry))
 	s.mux.HandleFunc("GET /api/tvbox/state", s.requireAuth(s.tvboxState))
 	s.mux.HandleFunc("POST /api/tvbox/search", s.requireAuth(s.tvboxSearch))
+	s.mux.HandleFunc("POST /api/tvbox/preview", s.requireAuth(s.tvboxPreview))
 	s.mux.HandleFunc("POST /api/tvbox/add", s.requireAuth(s.tvboxAdd))
 	s.mux.HandleFunc("POST /api/tvbox/sync", s.requireAuth(s.tvboxSync))
 	s.mux.HandleFunc("PUT /api/tvbox/shows/{key}/follow", s.requireAuth(s.tvboxSetFollow))
@@ -596,6 +597,36 @@ func (s *Server) tvboxSearch(w http.ResponseWriter, r *http.Request) {
 		"results":  results,
 		"warnings": warnings,
 	})
+}
+
+func (s *Server) tvboxPreview(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		SiteKey string `json:"site_key"`
+		VodID   string `json:"vod_id"`
+		Ep      int    `json:"ep"`
+	}
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil || strings.TrimSpace(req.SiteKey) == "" || strings.TrimSpace(req.VodID) == "" {
+		writeError(w, http.StatusBadRequest, "缺少 site_key 或 vod_id")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	res, err := s.app.TVBox().PreviewEpisode(ctx, req.SiteKey, req.VodID, req.Ep)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) tvboxAdd(w http.ResponseWriter, r *http.Request) {

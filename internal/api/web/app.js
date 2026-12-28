@@ -969,6 +969,7 @@
           </div>
           ${it.remarks ? `<div class="muted" style="font-size:12px">${esc(it.remarks)}</div>` : ''}
           <div class="tvbox-card-foot">
+            <button type="button" class="btn ghost sm" data-tvpreview-idx="${idx}">▶ 试播测试</button>
             <button type="button" class="btn ${added ? 'ghost' : 'primary'} sm" data-tvadd-idx="${idx}">${added ? '更新集数 ✓' : '加入 reality TV'}</button>
           </div>
         </div>
@@ -1522,7 +1523,192 @@
     }
   };
 
+  let tvboxPreviewItem = null;
+  let tvboxPreviewHls = null;
+  let hlsJsPromise = null;
+
+  function ensureHlsJs() {
+    if (window.Hls) return Promise.resolve(window.Hls);
+    if (hlsJsPromise) return hlsJsPromise;
+    const urls = [
+      'https://cdn.staticfile.net/hls.js/1.5.15/hls.min.js',
+      'https://cdn.jsdelivr.net/npm/hls.js@1.5.15/dist/hls.min.js',
+      'https://unpkg.com/hls.js@1.5.15/dist/hls.min.js',
+    ];
+    hlsJsPromise = new Promise((resolve, reject) => {
+      let i = 0;
+      const tryNext = () => {
+        if (i >= urls.length) {
+          hlsJsPromise = null;
+          reject(new Error('无法加载 hls.js 播放组件，请改用 Safari 试播'));
+          return;
+        }
+        const sc = document.createElement('script');
+        sc.src = urls[i++];
+        sc.onload = () => (window.Hls ? resolve(window.Hls) : tryNext());
+        sc.onerror = () => { sc.remove(); tryNext(); };
+        document.head.appendChild(sc);
+      };
+      tryNext();
+    });
+    return hlsJsPromise;
+  }
+
+  function setPreviewStatus(msg, tone) {
+    const el = $('tvbox-preview-status');
+    el.textContent = msg;
+    el.className = 'tvbox-preview-status' + (tone ? ' ' + tone : '');
+  }
+
+  function stopTVBoxPreviewMedia() {
+    if (tvboxPreviewHls) {
+      try { tvboxPreviewHls.destroy(); } catch {}
+      tvboxPreviewHls = null;
+    }
+    const video = $('tvbox-preview-video');
+    if (video) {
+      video.onplaying = null;
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      try { video.pause(); } catch {}
+      video.removeAttribute('src');
+      try { video.load(); } catch {}
+    }
+  }
+
+  function closeTVBoxPreview() {
+    stopTVBoxPreviewMedia();
+    tvboxPreviewItem = null;
+    $('tvbox-preview-mask').classList.remove('show');
+  }
+
+  async function loadTVBoxPreviewEpisode(item, epIdx) {
+    stopTVBoxPreviewMedia();
+    setPreviewStatus('正在解析去广告 M3U8 并预热线路…');
+    $('tvbox-preview-badges').innerHTML = '';
+
+    try {
+      const res = await api('/api/tvbox/preview', {
+        method: 'POST',
+        body: JSON.stringify({ site_key: item.site_key, vod_id: item.vod_id, ep: epIdx || 1 }),
+      });
+      if (!tvboxPreviewItem || tvboxPreviewItem.vod_id !== item.vod_id || tvboxPreviewItem.site_key !== item.site_key) {
+        return; // 用户已关闭或切换
+      }
+
+      // 渲染分集下拉
+      const sel = $('tvbox-preview-ep');
+      sel.innerHTML = (res.episodes || []).map(ep =>
+        `<option value="${ep.index}" ${ep.index === res.episode_index ? 'selected' : ''}>第${ep.index}集 · ${esc(ep.name)}</option>`
+      ).join('');
+
+      // 渲染流诊断标签
+      const badges = [];
+      badges.push(`<span class="stat-pill ok">已去广告 ${res.ads_stripped} 片</span>`);
+      badges.push(`<span class="stat-pill ${res.encrypted ? 'warn' : 'ok'}">${res.encrypted ? '🔒 AES-128 加密' : '🔓 无加密标准流'}</span>`);
+      if (res.ts_host) badges.push(`<span class="stat-pill">CDN: ${esc(res.ts_host)}</span>`);
+      badges.push(`<span class="stat-pill">${res.segments} 个分片</span>`);
+      $('tvbox-preview-badges').innerHTML = badges.join('');
+
+      if (res.warning) {
+        setPreviewStatus('⚠ ' + res.warning + '，正在尝试加载画面…', 'warn');
+      } else {
+        setPreviewStatus('M3U8 已就绪，正在缓冲首帧视频…');
+      }
+
+      const video = $('tvbox-preview-video');
+      const onReady = () => {
+        setPreviewStatus(`✅ 试播成功（${res.episode_name}，画面已加载，可放心点右下角加入 reality TV）`, 'ok');
+      };
+      video.onloadedmetadata = onReady;
+      video.onplaying = onReady;
+      video.onerror = () => {
+        const code = video.error ? `code=${video.error.code}` : '';
+        setPreviewStatus(`❌ 当前浏览器无法播放该源（${code || '视频流加载失败'}），建议换「魔都资源」或「最大资源」再试`, 'err');
+      };
+
+      const canNativeHls = !!video.canPlayType('application/vnd.apple.mpegurl');
+      if (canNativeHls) {
+        video.src = res.play_url;
+        video.play().catch(() => {
+          setPreviewStatus('已就绪，请点击播放器中间的 ▶ 按钮开始试播（移动端需手动触发）', 'warn');
+        });
+      } else {
+        const Hls = await ensureHlsJs();
+        if (!Hls.isSupported()) {
+          setPreviewStatus('❌ 当前浏览器不支持 HLS 播放，请用 Safari / Chrome 测试', 'err');
+          return;
+        }
+        const hls = new Hls({ maxBufferLength: 15, enableWorker: true });
+        tvboxPreviewHls = hls;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          video.play().catch(() => {
+            setPreviewStatus('已解析清单，请点击播放器 ▶ 按钮开始试播', 'warn');
+          });
+        });
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data?.fatal) {
+            setPreviewStatus(`❌ 试播失败（${data.type}: ${data.details}），建议换「魔都资源」或「最大资源」`, 'err');
+            try { hls.destroy(); } catch {}
+            tvboxPreviewHls = null;
+          }
+        });
+        hls.loadSource(res.play_url);
+        hls.attachMedia(video);
+      }
+    } catch (err) {
+      setPreviewStatus('❌ 解析流失败：' + err.message, 'err');
+    }
+  }
+
+  function openTVBoxPreview(item) {
+    tvboxPreviewItem = item;
+    $('tvbox-preview-title').textContent = `试播测试 · ${item.title}`;
+    $('tvbox-preview-sub').textContent = `${item.site_name} · ${item.type_name || '在线源'} · 共 ${item.ep_count} 集/期${item.remarks ? ' · ' + item.remarks : ''}`;
+    const addBtn = $('btn-tvbox-preview-add');
+    addBtn.disabled = false;
+    addBtn.textContent = '确认加入 reality TV';
+    $('tvbox-preview-mask').classList.add('show');
+    loadTVBoxPreviewEpisode(item, 1);
+  }
+
+  $('tvbox-preview-ep').onchange = e => {
+    if (!tvboxPreviewItem) return;
+    const ep = parseInt(e.target.value, 10) || 1;
+    loadTVBoxPreviewEpisode(tvboxPreviewItem, ep);
+  };
+  $('btn-tvbox-preview-close').onclick = closeTVBoxPreview;
+  $('btn-tvbox-preview-cancel').onclick = closeTVBoxPreview;
+  $('tvbox-preview-mask').onclick = e => { if (e.target === $('tvbox-preview-mask')) closeTVBoxPreview(); };
+  $('btn-tvbox-preview-add').onclick = async () => {
+    if (!tvboxPreviewItem) return;
+    const item = tvboxPreviewItem;
+    const btn = $('btn-tvbox-preview-add');
+    btn.disabled = true;
+    btn.textContent = '正在入库…';
+    try {
+      const res = await api('/api/tvbox/add', {
+        method: 'POST',
+        body: JSON.stringify({ site_key: item.site_key, vod_id: item.vod_id, auto_follow: true }),
+      });
+      toast(`已加入 reality TV（${res.show?.title || item.title}，新增 ${res.new_episodes} 集并已通知 Emby 刷新）`);
+      closeTVBoxPreview();
+      await loadTVBoxState();
+      renderTVBoxSearchResults();
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = '确认加入 reality TV';
+    }
+  };
+
   $('tvbox-results-list').onclick = async e => {
+    const prevBtn = e.target.closest('button[data-tvpreview-idx]');
+    if (prevBtn) {
+      const item = tvboxSearchResults[parseInt(prevBtn.dataset.tvpreviewIdx, 10)];
+      if (item) openTVBoxPreview(item);
+      return;
+    }
     const btn = e.target.closest('button[data-tvadd-idx]');
     if (!btn) return;
     const item = tvboxSearchResults[parseInt(btn.dataset.tvaddIdx, 10)];

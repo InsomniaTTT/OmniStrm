@@ -953,6 +953,39 @@
     </div>
   </div>
 
+  <!-- reality TV 在线试播测试弹窗 -->
+  <div class="modal-mask" id="tvbox-preview-mask">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3 id="tvbox-preview-title">试播测试</h3>
+          <p class="muted" id="tvbox-preview-sub" style="font-size:12.5px;margin-top:2px"></p>
+        </div>
+        <button type="button" class="icon-btn" id="btn-tvbox-preview-close" aria-label="关闭">✕</button>
+      </div>
+
+      <div class="tvbox-preview-bar">
+        <label for="tvbox-preview-ep" style="font-size:12.5px;color:var(--muted)">切换期数/集数：</label>
+        <select id="tvbox-preview-ep" class="tvbox-preview-select"></select>
+        <div id="tvbox-preview-badges" class="tvbox-preview-badges"></div>
+      </div>
+
+      <div id="tvbox-preview-status" class="tvbox-preview-status">正在解析去广告 M3U8 清单…</div>
+
+      <div class="tvbox-preview-stage">
+        <video id="tvbox-preview-video" class="tvbox-preview-video" controls playsinline webkit-playsinline preload="auto"></video>
+      </div>
+
+      <div class="actions" style="justify-content:space-between;flex-wrap:wrap">
+        <span class="muted" style="font-size:12px">提示：试播走与 Emby 相同的内置去广告代理，画面正常即代表浏览器和 Infuse 均可播放。</span>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn primary" id="btn-tvbox-preview-add">确认加入 reality TV</button>
+          <button type="button" class="btn ghost" id="btn-tvbox-preview-cancel">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <template id="empty-tasks">
     <div class="empty">
       <svg width="180" height="106" viewBox="0 0 180 106" aria-hidden="true" fill="none">
