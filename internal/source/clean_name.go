@@ -4,6 +4,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"unicode"
 )
 
 var (
@@ -49,11 +50,50 @@ func CleanAdSegment(segment string, isFile bool) string {
 	}
 
 	cleaned := cleanAdStem(stem)
+	if !isFile {
+		cleaned = deobfuscateCloudFolder(cleaned)
+	}
 	if cleaned == "" {
 		// 避免把纯广告文件名清空为 ".strm"，安全回退原名
 		return segment
 	}
 	return cleaned + ext
+}
+
+// deobfuscateCloudFolder 自动还原夸克/网盘常见的防和谐拆字与加点混淆目录名：
+// 例如 "口.合.口.合.口.合.口.合.口.合.特.别" -> "哈哈哈哈哈特别"、"花.儿.与.少.年" -> "花儿与少年"。
+// 仅在检测到 >= 3 处“单汉字 + 分隔符 + 单汉字”模式时触发，绝不误伤英文片名或正常中文名。
+func deobfuscateCloudFolder(name string) string {
+	runes := []rune(strings.TrimSpace(name))
+	if len(runes) < 5 {
+		return name
+	}
+	isSep := func(r rune) bool {
+		return r == '.' || r == '·' || r == '_' || r == '-' || r == ' '
+	}
+	// 统计“汉字 + 分隔符 + 汉字”出现次数
+	hanSepCount := 0
+	for i := 1; i < len(runes)-1; i++ {
+		if isSep(runes[i]) && unicode.Is(unicode.Han, runes[i-1]) && unicode.Is(unicode.Han, runes[i+1]) {
+			hanSepCount++
+		}
+	}
+	if hanSepCount < 3 {
+		return name
+	}
+	var b strings.Builder
+	b.Grow(len(name))
+	for i := 0; i < len(runes); i++ {
+		if i > 0 && i < len(runes)-1 && isSep(runes[i]) &&
+			unicode.Is(unicode.Han, runes[i-1]) && unicode.Is(unicode.Han, runes[i+1]) {
+			continue
+		}
+		b.WriteRune(runes[i])
+	}
+	out := b.String()
+	// 还原夸克最常见的拆字“口合”->“哈”
+	out = strings.ReplaceAll(out, "口合", "哈")
+	return strings.TrimSpace(out)
 }
 
 // CleanAdRelPath 按路径段逐层清理相对路径（以 "/" 分隔）中的资源站广告前缀/后缀，

@@ -17,6 +17,7 @@ import (
 	"strm-gen/internal/cloud115"
 	"strm-gen/internal/config"
 	"strm-gen/internal/quark"
+	"strm-gen/internal/source"
 )
 
 // WishStatus 描述单条许愿记录的闭环生命周期状态。
@@ -306,6 +307,13 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*WishItem, err
 		saveRes, err := qc.SaveShareLink(ctx, rawURL, item.Password, targetPath)
 		if err != nil {
 			return nil, err
+		}
+		// 若夸克分享根目录用了防和谐怪名（如 "口.合.口.合..."），自动注册本地目录别名映射，
+		// 云端保持原名防和谐，本地 STRM 与 Emby 展示搜索词对应的干净剧名。
+		if len(saveRes.RootNames) == 1 {
+			if cleanName := source.ExtractCleanShowTitle(req.Title); cleanName != "" && !strings.EqualFold(cleanName, saveRes.RootNames[0]) {
+				source.SetDirAlias(targetPath, saveRes.RootNames[0], cleanName)
+			}
 		}
 		if saveRes.Title != "" && item.Title == rawURL {
 			item.Title = saveRes.Title

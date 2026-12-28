@@ -58,8 +58,9 @@ type QuotaInfo struct {
 
 // SaveResult 描述一次夸克分享 0 秒秒存的结果。
 type SaveResult struct {
-	Title     string `json:"title"`
-	ItemCount int    `json:"item_count"`
+	Title     string   `json:"title"`
+	ItemCount int      `json:"item_count"`
+	RootNames []string `json:"root_names,omitempty"`
 }
 
 // Client 是夸克网盘网页端 API 客户端（用于 0 秒秒存分享链到指定目录，支持 Set-Cookie 自动滑动续期）。
@@ -361,12 +362,16 @@ func (c *Client) SaveShareLink(ctx context.Context, rawURL, password, targetPath
 
 	fidList := make([]string, 0, len(detResp.List))
 	tokList := make([]string, 0, len(detResp.List))
+	rootNames := make([]string, 0, len(detResp.List))
 	for _, it := range detResp.List {
 		if it.FID == "" {
 			continue
 		}
 		fidList = append(fidList, it.FID)
 		tokList = append(tokList, it.ShareFIDToken)
+		if fn := strings.TrimSpace(it.FileName); fn != "" {
+			rootNames = append(rootNames, fn)
+		}
 	}
 
 	// 3. 确保目标目录存在并执行秒存
@@ -429,6 +434,7 @@ func (c *Client) SaveShareLink(ctx context.Context, rawURL, password, targetPath
 	return &SaveResult{
 		Title:     title,
 		ItemCount: len(fidList),
+		RootNames: rootNames,
 	}, nil
 }
 

@@ -107,6 +107,7 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 		ctx:            ctx,
 		cancel:         cancel,
 	}
+	source.InitDirAliasStore(filepath.Join(filepath.Dir(cfgPath), "dir_aliases.json"))
 	a.applyConfig(cfg)
 	a.wishlistMgr = wishlist.NewManager(filepath.Join(filepath.Dir(cfgPath), "wishes.json"), a, log)
 	a.tvboxMgr = tvbox.NewManager(filepath.Join(filepath.Dir(cfgPath), "tvbox_shows.json"), a, log)

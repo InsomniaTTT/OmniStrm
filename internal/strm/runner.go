@@ -560,8 +560,9 @@ func (r *Runner) downloadOne(ctx context.Context, src source.Source, task config
 	return true, nil
 }
 
-// relLocalPath 计算条目在目标目录下的本地路径，先按配置清理资源站广告前缀，再规范化并复核目标边界，防止嵌套 ".." 绕过。
+// relLocalPath 计算条目在目标目录下的本地路径，先应用本地目录别名映射与广告前缀清洗，再规范化并复核目标边界，防止嵌套 ".." 绕过。
 func relLocalPath(task config.TaskConfig, relSlash string) (string, error) {
+	relSlash = source.ResolveDirAlias(task.SourceDir, relSlash)
 	if task.CleanAdNamesEnabled() {
 		relSlash = source.CleanAdRelPath(relSlash)
 	}

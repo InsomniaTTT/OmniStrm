@@ -48,6 +48,16 @@ func TestCleanAdRelPath(t *testing.T) {
 			in:   "【更多高清剧集下载请访问 www.BPHDTV.com】.nfo",
 			want: "【更多高清剧集下载请访问 www.BPHDTV.com】.nfo",
 		},
+		{
+			name: "夸克防和谐拆字加点目录自动还原",
+			in:   "口.合.口.合.口.合.口.合.口.合.特.别/2026-12-06 第1期上.mkv",
+			want: "哈哈哈哈哈特别/2026-12-06 第1期上.mkv",
+		},
+		{
+			name: "夸克中文加点目录去点还原",
+			in:   "花.儿.与.少.年.第.六.季/E01.mkv",
+			want: "花儿与少年第六季/E01.mkv",
+		},
 	}
 
 	for _, tc := range tests {
@@ -56,5 +66,16 @@ func TestCleanAdRelPath(t *testing.T) {
 				t.Fatalf("\ngot:  %q\nwant: %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestExtractCleanShowTitle(t *testing.T) {
+	got := ExtractCleanShowTitle("[综艺] 哈哈哈哈哈 特别篇(2026) [4K 10bit 60FPS][邓超 陈赫 鹿晗 范志毅] [更至最新] 更新20261221期")
+	if got != "哈哈哈哈哈 特别篇 (2026)" {
+		t.Fatalf("got %q", got)
+	}
+	got2 := ExtractCleanShowTitle("《哈哈哈哈哈 特别篇》20261221 更新至 -第 03 期下- [4K 60Fps]")
+	if got2 != "哈哈哈哈哈 特别篇" {
+		t.Fatalf("got2 %q", got2)
 	}
 }

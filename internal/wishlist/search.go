@@ -100,9 +100,11 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 	meta := ResolveMediaMeta(ctx, hc, q)
 	meta.ExistingLocal = FindLocalMatches(opts.Tasks, meta)
 
-	// 构造适合欧美源的英文检索词
-	engQuery := meta.OriginalTitle
-	if engQuery == "" && !hasHan(q) {
+	// 构造适合欧美源（TPB）的纯英文检索词：绝不把含汉字的片名或纯年份发给 apibay.org（否则 TPB 会剥离汉字只搜 "2025"，吐出满屏无关好莱坞电影）
+	engQuery := ""
+	if cand := strings.TrimSpace(meta.OriginalTitle); cand != "" && !hasHan(cand) && hasLatinLetters(cand) {
+		engQuery = cand
+	} else if !hasHan(q) && hasLatinLetters(q) {
 		engQuery = q
 	}
 	if engQuery != "" && meta.Year != "" && !strings.Contains(engQuery, meta.Year) {
@@ -370,17 +372,34 @@ func searchPirateBay(ctx context.Context, hc *http.Client, engQuery, imdbID, cat
 	if err != nil {
 		return nil, err
 	}
-	// 若用指定分类或 IMDB 未命中，回退到 cat=200 + 英文片名
+	// 若用指定分类或 IMDB 未命中，仅在拥有合法英文片名（非汉字、非纯年份）时回退到 cat=200 + 英文片名
 	if len(items) == 0 && (catCode != "200" || (imdbID != "" && engQuery != "")) {
-		fallbackQ := engQuery
-		if fallbackQ == "" {
+		fallbackQ := ""
+		if engQuery != "" && !hasHan(engQuery) && hasLatinLetters(engQuery) {
+			fallbackQ = engQuery
+		} else if catCode != "200" && imdbID != "" {
 			fallbackQ = imdbID
 		}
-		if retry, rErr := fetchPirateBayOnce(ctx, hc, fallbackQ, "200"); rErr == nil {
-			items = retry
+		if fallbackQ != "" {
+			if retry, rErr := fetchPirateBayOnce(ctx, hc, fallbackQ, "200"); rErr == nil {
+				items = retry
+			}
 		}
 	}
 	return items, nil
+}
+
+func hasLatinLetters(s string) bool {
+	cnt := 0
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			cnt++
+			if cnt >= 2 {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func fetchPirateBayOnce(ctx context.Context, hc *http.Client, q, catCode string) ([]SearchResult, error) {
@@ -744,10 +763,10 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 	tags = append(tags, r.Tags...)
 
 	if r.Kind == "115" {
-		pts += 45
+		pts += 60
 		tags = append(tags, "115 0秒秒存")
 	} else if r.Kind == "quark" {
-		pts += 44
+		pts += 58
 		tags = append(tags, "夸克 302秒存")
 	}
 
