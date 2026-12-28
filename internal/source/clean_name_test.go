@@ -34,6 +34,16 @@ func TestCleanAdRelPath(t *testing.T) {
 			want: "The Smashing Machine (2025) [2160p] [4K] [WEB] [5.1]/28.Years.Later.2026[Ben The Men].mkv",
 		},
 		{
+			name: "严禁把英文片名里的 .Me. 误判为域名前缀",
+			in:   "Now.You.See.Me.Now.You.Dont.2025.2160p/Now.You.See.Me.Now.You.Dont.2025.2160p.iT.WEB-DL.mkv",
+			want: "Now.You.See.Me.Now.You.Dont.2025.2160p/Now.You.See.Me.Now.You.Dont.2025.2160p.iT.WEB-DL.mkv",
+		},
+		{
+			name: "无广告时不改动末尾原有连字符",
+			in:   "Eddington.2025.2160p/Eddington.2025.2160p[Ben The Men]-.mkv",
+			want: "Eddington.2025.2160p/Eddington.2025.2160p[Ben The Men]-.mkv",
+		},
+		{
 			name: "纯广告文件名安全回退不清空",
 			in:   "【更多高清剧集下载请访问 www.BPHDTV.com】.nfo",
 			want: "【更多高清剧集下载请访问 www.BPHDTV.com】.nfo",

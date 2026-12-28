@@ -10,11 +10,11 @@ var (
 	// 匹配任意方括号/圆括号/全角括号块（不跨括号嵌套）
 	reBracketBlock = regexp.MustCompile(`【[^】]{1,120}】|\[[^\[\]]{1,120}\]|\([^()]{1,120}\)|（[^（）]{1,120}）`)
 
-	// 括号内包含域名或网址即判定为网站广告标签（保留 BlackTV/H.265 等正常标签，要求点号+常见顶级域名）
-	reAdDomain = regexp.MustCompile(`(?i)(?:https?://|www\.[a-z0-9-]+|[a-z0-9-]+\.(?:com|net|org|cn|cc|tv|me|vip|xyz|top|la|io|tw|hk|info|biz|club|site|pro|pw|to|su|sx))`)
+	// 括号内包含明确网址或非英文单词顶级域名即判定为网站广告标签（排除 .me/.to/.tv 等常见英文词误判，除非带 www.）
+	reAdDomain = regexp.MustCompile(`(?i)(?:https?://|www\.[a-z0-9-]+|[a-z0-9-]+\.(?:com|net|org|cn|cc|vip|xyz|top|info|biz|club|site|pro|mx|pw))`)
 
-	// 行首裸露的网站域名广告前缀，如 "www.UIndex.org    -    "、"www.Torrenting.com - "、"489155.com@"
-	reLeadingBareDomain = regexp.MustCompile(`(?i)^(?:https?://)?(?:www\.)?[a-z0-9][a-z0-9.-]*\.(?:com|net|org|cn|cc|tv|me|vip|xyz|top|la|io|tw|hk)(?:\s*[-_@·.]+\s*|\s+)`)
+	// 行首裸露的网站域名广告前缀：仅匹配显式 www./http(s):// 开头，或 domain.com@ / domain.com - 形式，绝不误伤 Now.You.See.Me 等片名
+	reLeadingBareDomain = regexp.MustCompile(`(?i)^(?:(?:https?://|www\.)[a-z0-9][a-z0-9.-]*\.[a-z]{2,6}(?:\s*[-_@·.]+\s*|\s+)|[a-z0-9-]+\.(?:com|net|org|cn|cc)(?:\s*@\s*|\s+-\s+))`)
 
 	// 尾部裸露的常见资源站水印后缀，如 "-4ksj.net"、"-4K世界"、".BT世界网"
 	reTrailingWatermark = regexp.MustCompile(`(?i)(?:[-_.\s]+(?:4ksj\.(?:net|com)|4k世界|bt世界网|btsj6\.com|dytt89?\.com|ygdy8\.com|6vhao\.tv|hdbthd\.com|qqhdtv\.com|bphdtv\.com|ddhdtv\.com))+$`)
@@ -79,17 +79,20 @@ func CleanAdRelPath(relSlash string) string {
 }
 
 func cleanAdStem(stem string) string {
-	cur := strings.TrimSpace(stem)
+	orig := strings.TrimSpace(stem)
+	cur := orig
 	if cur == "" {
 		return ""
 	}
 
+	strippedAny := false
 	for iter := 0; iter < 6; iter++ {
 		prev := cur
 
 		// 1. 移除包含域名或发布站广告词的括号块（保留 [第01集] / [国语配音+中文字幕] 等）
 		cur = reBracketBlock.ReplaceAllStringFunc(cur, func(block string) string {
 			if isAdBracket(block) {
+				strippedAny = true
 				return " "
 			}
 			return block
@@ -97,13 +100,23 @@ func cleanAdStem(stem string) string {
 
 		// 2. 移除行首裸露域名广告前缀（如 "www.UIndex.org - "、"www.Torrenting.com - "）
 		cur = strings.TrimSpace(cur)
-		cur = reLeadingBareDomain.ReplaceAllString(cur, "")
+		if next := reLeadingBareDomain.ReplaceAllString(cur, ""); next != cur {
+			strippedAny = true
+			cur = next
+		}
 
 		// 3. 移除尾部资源站水印（如 "-4ksj.net"、"-4K世界"、".BT世界网"）
 		cur = strings.TrimSpace(cur)
-		cur = reTrailingWatermark.ReplaceAllString(cur, "")
+		if next := reTrailingWatermark.ReplaceAllString(cur, ""); next != cur {
+			strippedAny = true
+			cur = next
+		}
 
-		// 4. 清理残留的前后孤立分隔符与多余空白
+		if !strippedAny {
+			return orig
+		}
+
+		// 4. 仅在确实移除过广告时，清理残留的前后孤立分隔符与多余空白
 		cur = strings.TrimLeft(cur, " \t-_·.—~@")
 		cur = strings.TrimRight(cur, " \t-_·.—~@")
 		cur = reMultiSpaces.ReplaceAllString(cur, " ")
