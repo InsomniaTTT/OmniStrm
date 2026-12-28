@@ -44,13 +44,14 @@ type VodItem struct {
 	EpCount  int       `json:"ep_count"`
 }
 
-// DefaultSites 返回在 R4S 上实测直连可用的 7 个免 Token 开源苹果 CMS JSON 采集源。
-// 注：红牛/豪华/爱奇艺采集的分片 CDN 使用 :65 端口，会被 Safari/Chrome 浏览器拦截（仅 Infuse 等原生客户端可播），故默认关闭。
+// DefaultSites 返回在 R4S 上实测支持关键词搜索、且视频分片端口兼容网页端+Infuse 的开源苹果 CMS JSON 采集源。
+// 注：红牛/豪华/爱奇艺采集走 :65 端口会被浏览器拦截，天涯/最大资源服务端关闭了 wd 搜索接口，均默认关闭作为备选。
 func DefaultSites() []config.TVBoxSite {
 	return []config.TVBoxSite{
-		{Key: "mdzy", Name: "魔都资源", API: "https://www.mdzyapi.com/api.php/provide/vod/", Enabled: true},
+		{Key: "mdzy", Name: "魔都资源（推荐/无加密）", API: "https://www.mdzyapi.com/api.php/provide/vod/", Enabled: true},
+		{Key: "jinying", Name: "金鹰资源", API: "https://jyzyapi.com/provide/vod/from/jinyingm3u8/", Enabled: true},
 		{Key: "gszy", Name: "光速资源", API: "https://api.guangsuapi.com/api.php/provide/vod/", Enabled: true},
-		{Key: "tyzy", Name: "天涯资源", API: "https://tyyszy.com/api.php/provide/vod/", Enabled: true},
+		{Key: "tyzy", Name: "天涯资源（仅列表/不支持搜索）", API: "https://tyyszy.com/api.php/provide/vod/", Enabled: false},
 		{Key: "hnzy", Name: "红牛资源（:65端口/仅Infuse）", API: "https://www.hongniuzy2.com/api.php/provide/vod/", Enabled: false},
 		{Key: "hhzy", Name: "豪华资源（:65端口/仅Infuse）", API: "https://hhzyapi.com/api.php/provide/vod/", Enabled: false},
 		{Key: "iqiyi", Name: "爱奇艺采集（:65端口/仅Infuse）", API: "https://iqiyizyapi.com/api.php/provide/vod/", Enabled: false},
@@ -72,7 +73,42 @@ type cmsEnvelope struct {
 	List      []json.RawMessage `json:"list"`
 }
 
-// SearchAllSites 并发搜索全部已启用的 TVBox JSON 采集源并汇总返回。
+// matchesSearchKeyword 严格校验搜索结果片名是否真正包含用户查询词，
+// 防止某些关闭了 wd 搜索接口的 CMS 站直接吐出首页随机短剧污染结果列表。
+func matchesSearchKeyword(title, keyword string) bool {
+	nt := strings.ToLower(strings.TrimSpace(title))
+	nk := strings.ToLower(strings.TrimSpace(keyword))
+	if nt == "" || nk == "" {
+		return false
+	}
+	if strings.Contains(nt, nk) {
+		return true
+	}
+	// 支持空格分词匹配（如搜 "哈哈哈哈哈 第六季" 命中 "哈哈哈哈哈第六季"）
+	tokens := strings.Fields(nk)
+	if len(tokens) > 1 {
+		for _, tok := range tokens {
+			if !strings.Contains(nt, tok) {
+				return false
+			}
+		}
+		return true
+	}
+	// 去除空白与常见标点后再比对一次
+	strip := func(s string) string {
+		var b strings.Builder
+		for _, r := range s {
+			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x4e00 {
+				b.WriteRune(r)
+			}
+		}
+		return b.String()
+	}
+	st, sk := strip(nt), strip(nk)
+	return sk != "" && strings.Contains(st, sk)
+}
+
+// SearchAllSites 并发搜索全部已启用的 TVBox JSON 采集源并汇总返回（带严格相关性过滤与排序）。
 func SearchAllSites(ctx context.Context, hc *http.Client, sites []config.TVBoxSite, keyword string) ([]VodItem, []string) {
 	kw := strings.TrimSpace(keyword)
 	if kw == "" {
@@ -92,31 +128,50 @@ func SearchAllSites(ctx context.Context, hc *http.Client, sites []config.TVBoxSi
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			sCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			sCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			defer cancel()
 			items, err := SearchSite(sCtx, hc, site, kw)
 			mu.Lock()
 			if err != nil {
 				warnings = append(warnings, fmt.Sprintf("%s: %v", site.Name, err))
 			} else {
-				all = append(all, items...)
+				for _, it := range items {
+					if matchesSearchKeyword(it.Title, kw) {
+						all = append(all, it)
+					}
+				}
 			}
 			mu.Unlock()
 		}()
 	}
 	wg.Wait()
 
+	lkw := strings.ToLower(kw)
 	sort.SliceStable(all, func(i, j int) bool {
-		// 精确片名匹配优先，其次更新时间倒序、集数多者靠前
-		iExact := strings.EqualFold(all[i].Title, kw)
-		jExact := strings.EqualFold(all[j].Title, kw)
+		ti, tj := strings.ToLower(all[i].Title), strings.ToLower(all[j].Title)
+		// 1. 精确片名优先
+		iExact, jExact := ti == lkw, tj == lkw
 		if iExact != jExact {
 			return iExact
 		}
-		if all[i].VodTime != all[j].VodTime {
-			return all[i].VodTime > all[j].VodTime
+		// 2. 前缀匹配优先（如 "哈哈哈哈哈第六季" 远优于 "穿成豪门亲妈我哈哈哈哈哈哈"）
+		iPre, jPre := strings.HasPrefix(ti, lkw), strings.HasPrefix(tj, lkw)
+		if iPre != jPre {
+			return iPre
 		}
-		return all[i].EpCount > all[j].EpCount
+		// 3. 优先无加密主力源（魔都资源）
+		iMd, jMd := all[i].SiteKey == "mdzy", all[j].SiteKey == "mdzy"
+		if iMd != jMd {
+			return iMd
+		}
+		// 4. 年份越新越靠前，同年份集数多者靠前
+		if all[i].Year != all[j].Year {
+			return all[i].Year > all[j].Year
+		}
+		if all[i].EpCount != all[j].EpCount {
+			return all[i].EpCount > all[j].EpCount
+		}
+		return all[i].VodTime > all[j].VodTime
 	})
 	return all, warnings
 }
