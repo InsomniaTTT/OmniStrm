@@ -9,7 +9,9 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"strm-gen/internal/config"
@@ -60,11 +62,69 @@ type SaveResult struct {
 	ItemCount int    `json:"item_count"`
 }
 
-// Client 是夸克网盘网页端 API 客户端（用于 0 秒秒存分享链到指定目录）。
+// Client 是夸克网盘网页端 API 客户端（用于 0 秒秒存分享链到指定目录，支持 Set-Cookie 自动滑动续期）。
 type Client struct {
-	cookie string
-	ua     string
-	hc     *http.Client
+	mu              sync.Mutex
+	cookie          string
+	ua              string
+	hc              *http.Client
+	onCookieUpdated func(string)
+}
+
+// SetOnCookieUpdated 注册服务端下发新 Set-Cookie（如刷新 __puus）时的持久化回调。
+func (c *Client) SetOnCookieUpdated(fn func(string)) {
+	c.mu.Lock()
+	c.onCookieUpdated = fn
+	c.mu.Unlock()
+}
+
+// MergeSetCookies 将响应头下发的新 Set-Cookie 合并进现有 Cookie 串（仅当值有实质变化时返回 changed=true）。
+func MergeSetCookies(existing string, setCookies []*http.Cookie) (string, bool) {
+	if len(setCookies) == 0 {
+		return existing, false
+	}
+	kv := map[string]string{}
+	for _, seg := range strings.Split(existing, ";") {
+		seg = strings.TrimSpace(seg)
+		if seg == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(seg, "=")
+		if !ok {
+			continue
+		}
+		k = strings.TrimSpace(k)
+		if k != "" {
+			kv[k] = strings.TrimSpace(v)
+		}
+	}
+	changed := false
+	for _, c := range setCookies {
+		if c == nil || strings.TrimSpace(c.Name) == "" || c.MaxAge < 0 {
+			continue
+		}
+		val := strings.TrimSpace(c.Value)
+		if val == "" {
+			continue
+		}
+		if prev, ok := kv[c.Name]; !ok || prev != val {
+			kv[c.Name] = val
+			changed = true
+		}
+	}
+	if !changed {
+		return existing, false
+	}
+	keys := make([]string, 0, len(kv))
+	for k := range kv {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+kv[k])
+	}
+	return strings.Join(parts, "; "), true
 }
 
 // New 创建夸克网盘秒存客户端。
@@ -96,7 +156,10 @@ func (c *Client) doJSON(ctx context.Context, method, fullURL string, payload any
 	if err != nil {
 		return 0, "", nil, err
 	}
-	req.Header.Set("Cookie", c.cookie)
+	c.mu.Lock()
+	ck := c.cookie
+	c.mu.Unlock()
+	req.Header.Set("Cookie", ck)
 	req.Header.Set("User-Agent", c.ua)
 	req.Header.Set("Referer", quarkReferer)
 	req.Header.Set("Origin", "https://pan.quark.cn")
@@ -109,6 +172,19 @@ func (c *Client) doJSON(ctx context.Context, method, fullURL string, payload any
 		return 0, "", nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
+	// 自动接管夸克响应头刷新的 __puus / __pus 等会话 Cookie 实现滑动续期
+	if sc := resp.Cookies(); len(sc) > 0 {
+		c.mu.Lock()
+		merged, changed := MergeSetCookies(c.cookie, sc)
+		cb := c.onCookieUpdated
+		if changed {
+			c.cookie = merged
+		}
+		c.mu.Unlock()
+		if changed && cb != nil {
+			cb(merged)
+		}
+	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		return 0, "", nil, err

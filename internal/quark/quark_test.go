@@ -1,6 +1,10 @@
 package quark
 
-import "testing"
+import (
+	"net/http"
+	"strings"
+	"testing"
+)
 
 func TestParseShareLink(t *testing.T) {
 	id, pwd, ok := ParseShareLink("https://pan.quark.cn/s/798a0e578843?pwd=ab12", "")
@@ -21,5 +25,22 @@ func TestExtractQRDataURL(t *testing.T) {
 	got := extractQRDataURL(st)
 	if got != "data:image/jpeg;base64,abc123+/==" {
 		t.Fatalf("got %q", got)
+	}
+}
+
+func TestMergeSetCookies(t *testing.T) {
+	merged, changed := MergeSetCookies("__pus=old; __uid=123", []*http.Cookie{
+		{Name: "__puus", Value: "newtoken"},
+		{Name: "__uid", Value: "123"},
+	})
+	if !changed {
+		t.Fatalf("expected changed=true")
+	}
+	if !strings.Contains(merged, "__puus=newtoken") || !strings.Contains(merged, "__pus=old") {
+		t.Fatalf("unexpected merged cookie: %q", merged)
+	}
+	_, changed2 := MergeSetCookies(merged, []*http.Cookie{{Name: "__puus", Value: "newtoken"}})
+	if changed2 {
+		t.Fatalf("expected changed=false when value unchanged")
 	}
 }

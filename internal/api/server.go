@@ -105,6 +105,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/quark/status", s.requireAuth(s.quarkStatus))
 	s.mux.HandleFunc("POST /api/quark/qr/start", s.requireAuth(s.quarkQRStart))
 	s.mux.HandleFunc("POST /api/quark/qr/confirm", s.requireAuth(s.quarkQRConfirm))
+	s.mux.HandleFunc("POST /api/quark/webqr/start", s.requireAuth(s.quarkWebQRStart))
+	s.mux.HandleFunc("POST /api/quark/webqr/poll", s.requireAuth(s.quarkWebQRPoll))
 	s.mux.HandleFunc("GET /api/tvbox/state", s.requireAuth(s.tvboxState))
 	s.mux.HandleFunc("POST /api/tvbox/search", s.requireAuth(s.tvboxSearch))
 	s.mux.HandleFunc("POST /api/tvbox/preview", s.requireAuth(s.tvboxPreview))
@@ -519,6 +521,9 @@ func (s *Server) quarkStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if ck := strings.TrimSpace(cfg.Wishlist.QuarkCookie); ck != "" {
 		if qc, err := quark.New(ck, cfg.Alist.UserAgent); err == nil {
+			qc.SetOnCookieUpdated(func(newCK string) {
+				_ = s.app.SaveQuarkCookie(newCK)
+			})
 			if q, qErr := qc.GetQuota(ctx); qErr == nil {
 				out["quota"] = q
 			} else {
@@ -527,6 +532,53 @@ func (s *Server) quarkStatus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) quarkWebQRStart(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	res, err := quark.StartWebQR(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) quarkWebQRPoll(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil || strings.TrimSpace(req.Token) == "" {
+		writeError(w, http.StatusBadRequest, "缺少扫码 token")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	res, err := quark.PollWebQR(ctx, req.Token)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	if res.Status == "ok" && res.Cookie != "" {
+		if err := s.app.SaveQuarkCookie(res.Cookie); err != nil {
+			writeError(w, http.StatusInternalServerError, "保存夸克 Cookie 失败: "+err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, res)
 }
 
 func (s *Server) quarkQRStart(w http.ResponseWriter, r *http.Request) {

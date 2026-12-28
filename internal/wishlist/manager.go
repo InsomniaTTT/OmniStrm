@@ -77,6 +77,7 @@ type Hooks interface {
 	GetAlistClient() *alist.Client
 	RunTaskSync(ctx context.Context, taskID string) error
 	RefreshEmby(ctx context.Context) error
+	SaveQuarkCookie(cookie string) error
 }
 
 // Manager 管理许愿单持久化、多源搜种、115 提交以及 115 离线进度轮询与入库闭环。
@@ -107,8 +108,9 @@ func NewManager(storePath string, hooks Hooks, log *slog.Logger) *Manager {
 		cancel:    cancel,
 	}
 	m.load()
-	m.wg.Add(1)
+	m.wg.Add(2)
 	go m.pollLoop()
+	go m.quarkKeepAliveLoop()
 	return m
 }
 
@@ -298,6 +300,9 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*WishItem, err
 		if err != nil {
 			return nil, err
 		}
+		qc.SetOnCookieUpdated(func(newCK string) {
+			_ = m.hooks.SaveQuarkCookie(newCK)
+		})
 		saveRes, err := qc.SaveShareLink(ctx, rawURL, item.Password, targetPath)
 		if err != nil {
 			return nil, err
@@ -433,6 +438,52 @@ func (m *Manager) pollLoop() {
 		case <-ticker.C:
 			m.pollOnce()
 		}
+	}
+}
+
+// quarkKeepAliveLoop 每 12 小时自动向夸克网盘发一次轻量查询，保持网页 Cookie 活跃并自动持久化服务端刷新的 Set-Cookie。
+func (m *Manager) quarkKeepAliveLoop() {
+	defer m.wg.Done()
+	// 启动 45 秒后先保活一次，之后每 12 小时保活一次
+	select {
+	case <-m.ctx.Done():
+		return
+	case <-time.After(45 * time.Second):
+		m.keepAliveQuarkOnce()
+	}
+	ticker := time.NewTicker(12 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-ticker.C:
+			m.keepAliveQuarkOnce()
+		}
+	}
+}
+
+func (m *Manager) keepAliveQuarkOnce() {
+	cfg := m.hooks.GetConfig()
+	ck := strings.TrimSpace(cfg.Wishlist.QuarkCookie)
+	if ck == "" {
+		return
+	}
+	qc, err := quark.New(ck, cfg.Alist.UserAgent)
+	if err != nil {
+		return
+	}
+	qc.SetOnCookieUpdated(func(newCK string) {
+		if err := m.hooks.SaveQuarkCookie(newCK); err != nil {
+			m.log.Warn("保存自动续期的夸克 Cookie 失败", "err", err)
+		}
+	})
+	ctx, cancel := context.WithTimeout(m.ctx, 15*time.Second)
+	defer cancel()
+	if q, err := qc.GetQuota(ctx); err != nil {
+		m.log.Warn("夸克网页 Cookie 定时保活失败（可能已失效，请在 WebUI 重新扫码）", "err", err)
+	} else {
+		m.log.Debug("夸克网页 Cookie 保活正常", "member", q.MemberType, "free", q.FreeText)
 	}
 }
 

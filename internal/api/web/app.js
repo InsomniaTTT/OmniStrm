@@ -774,9 +774,14 @@
       pills.push(`<span class="badge red" title="${esc(tData.quota_error)}">115 未就绪</span>`);
     }
     if (tData.quark_tv?.healthy) {
-      pills.push(`<button type="button" class="badge green badge-btn" data-open-quark-qr title="点击可重新扫码刷新夸克 302 登录">夸克 302 已就绪${tData.quark_cookie_set ? '+秒存' : ''}</button>`);
+      pills.push(`<button type="button" class="badge green badge-btn" data-open-quark-qr title="点击可重新扫码刷新夸克 302 登录">夸克 302 已就绪</button>`);
     } else {
       pills.push(`<button type="button" class="badge amber badge-btn" data-open-quark-qr title="点击扫码登录夸克 QuarkTV 302">⚠ 夸克 302 未登录（点此扫码）</button>`);
+    }
+    if (tData.quark_cookie_set) {
+      pills.push(`<button type="button" class="badge green badge-btn" data-open-quark-webqr title="已开启 12 小时自动续期；点击可重新扫码刷新网页 Cookie">夸克一键秒存已就绪</button>`);
+    } else {
+      pills.push(`<button type="button" class="badge amber badge-btn" data-open-quark-webqr title="点击扫码自动获取网页 Cookie 并开启自动续期">📱 扫码开启夸克秒存</button>`);
     }
     pills.push(tData.pansou_configured
       ? '<span class="badge src-openlist">PanSou 中文聚合已接通</span>'
@@ -1474,9 +1479,71 @@
     el.className = 'tvbox-preview-status' + (tone ? ' ' + tone : '');
   }
 
+  let quarkQRMode = 'tv'; // 'tv' | 'web'
+  let quarkWebToken = '';
+  let quarkWebPollTimer = null;
+
+  function stopQuarkWebPoll() {
+    clearInterval(quarkWebPollTimer);
+    quarkWebPollTimer = null;
+    quarkWebToken = '';
+  }
+
+  function closeQuarkQRModal() {
+    stopQuarkWebPoll();
+    $('quark-qr-mask').classList.remove('show');
+  }
+
   async function requestQuarkQRCode() {
+    stopQuarkWebPoll();
     const img = $('quark-qr-img');
     img.classList.add('hidden');
+    if (quarkQRMode === 'web') {
+      $('quark-qr-title').textContent = '夸克网页 Cookie 扫码获取（自动续期）';
+      $('quark-qr-desc').innerHTML = '请使用手机 <strong>夸克 App</strong> 扫描下方二维码并点确认；扫码成功后将<strong>自动写入 Cookie 并开启每 12 小时保活与滑动续期</strong>，无需 F12。';
+      $('btn-quark-qr-confirm').classList.add('hidden');
+      setQuarkQRStatus('正在向夸克申请网页扫码二维码…');
+      try {
+        const res = await api('/api/quark/webqr/start', { method: 'POST' });
+        quarkWebToken = res.token || '';
+        img.src = res.qr_data_url;
+        img.classList.remove('hidden');
+        setQuarkQRStatus('请用手机「夸克 App」扫码并点击确认，系统正在自动检测…', 'warn');
+        quarkWebPollTimer = setInterval(async () => {
+          if (!quarkWebToken) return;
+          try {
+            const pr = await api('/api/quark/webqr/poll', {
+              method: 'POST',
+              body: JSON.stringify({ token: quarkWebToken }),
+            });
+            if (pr.status === 'ok') {
+              stopQuarkWebPoll();
+              setQuarkQRStatus('✅ ' + (pr.message || '网页 Cookie 已自动保存并开启续期！'), 'ok');
+              toast(pr.message || '夸克网页 Cookie 已自动保存');
+              await loadAllData().catch(() => {});
+              loadQuarkStatusCard().catch(() => {});
+              if (currentView === 'wish') loadWishMetaAndHistory().catch(() => {});
+              setTimeout(closeQuarkQRModal, 1100);
+            } else if (pr.status === 'expired') {
+              stopQuarkWebPoll();
+              setQuarkQRStatus('⚠ 二维码已过期，请点左下角「刷新二维码」重新生成', 'err');
+            } else if (pr.status === 'scanned') {
+              setQuarkQRStatus('📱 ' + pr.message, 'warn');
+            }
+          } catch (e) {
+            stopQuarkWebPoll();
+            setQuarkQRStatus('❌ 检测失败：' + e.message, 'err');
+          }
+        }, 2000);
+      } catch (err) {
+        setQuarkQRStatus('❌ 获取二维码失败：' + err.message, 'err');
+      }
+      return;
+    }
+
+    $('quark-qr-title').textContent = '夸克网盘 QuarkTV（302）扫码登录';
+    $('quark-qr-desc').innerHTML = '请使用手机 <strong>夸克 App</strong>（已登录 88VIP 账号）扫描下方二维码并点击确认授权；授权完成后点下方「我已扫码，确认激活」即可恢复 302 真直链。';
+    $('btn-quark-qr-confirm').classList.remove('hidden');
     setQuarkQRStatus('正在向 Alist 申请最新夸克 TV 登录二维码…');
     try {
       const st = await api('/api/quark/qr/start', { method: 'POST' });
@@ -1494,20 +1561,26 @@
     }
   }
 
-  function openQuarkQRModal() {
+  function openQuarkQRModal(mode) {
+    quarkQRMode = mode === 'web' ? 'web' : 'tv';
     $('quark-qr-mask').classList.add('show');
     requestQuarkQRCode();
   }
 
   $('btn-quark-check').onclick = () => loadQuarkStatusCard();
-  $('btn-quark-qr-open').onclick = openQuarkQRModal;
+  $('btn-quark-qr-open').onclick = () => openQuarkQRModal('tv');
+  $('btn-quark-webqr-open').onclick = () => openQuarkQRModal('web');
   $('wish-status-pills').onclick = e => {
-    if (e.target.closest('[data-open-quark-qr]')) openQuarkQRModal();
+    if (e.target.closest('[data-open-quark-webqr]')) {
+      openQuarkQRModal('web');
+    } else if (e.target.closest('[data-open-quark-qr]')) {
+      openQuarkQRModal('tv');
+    }
   };
   $('btn-quark-qr-refresh').onclick = requestQuarkQRCode;
-  $('btn-quark-qr-close').onclick = () => $('quark-qr-mask').classList.remove('show');
-  $('btn-quark-qr-cancel').onclick = () => $('quark-qr-mask').classList.remove('show');
-  $('quark-qr-mask').onclick = e => { if (e.target === $('quark-qr-mask')) $('quark-qr-mask').classList.remove('show'); };
+  $('btn-quark-qr-close').onclick = closeQuarkQRModal;
+  $('btn-quark-qr-cancel').onclick = closeQuarkQRModal;
+  $('quark-qr-mask').onclick = e => { if (e.target === $('quark-qr-mask')) closeQuarkQRModal(); };
   $('btn-quark-qr-confirm').onclick = async () => {
     const btn = $('btn-quark-qr-confirm');
     btn.disabled = true;
@@ -1517,7 +1590,7 @@
       if (st.healthy) {
         setQuarkQRStatus('✅ 夸克 QuarkTV 302 直链登录成功并已生效！', 'ok');
         toast('夸克 QuarkTV 302 直链已激活');
-        setTimeout(() => $('quark-qr-mask').classList.remove('show'), 900);
+        setTimeout(closeQuarkQRModal, 900);
         loadQuarkStatusCard().catch(() => {});
         if (currentView === 'wish') loadWishMetaAndHistory().catch(() => {});
       } else {

@@ -1186,3 +1186,29 @@ func (a *App) RefreshEmby(ctx context.Context) error {
 	}
 	return ec.RefreshLibrary(ctx)
 }
+
+// SaveQuarkCookie 原子更新并持久化刷新后的夸克网页 Cookie（供网页扫码登录与 Set-Cookie 自动续期调用）。
+func (a *App) SaveQuarkCookie(cookie string) error {
+	ck := strings.TrimSpace(cookie)
+	if ck == "" {
+		return nil
+	}
+	a.updateMu.Lock()
+	defer a.updateMu.Unlock()
+
+	a.mu.RLock()
+	if strings.TrimSpace(a.cfg.Wishlist.QuarkCookie) == ck {
+		a.mu.RUnlock()
+		return nil
+	}
+	next := a.cloneConfigLocked()
+	a.mu.RUnlock()
+
+	next.Wishlist.QuarkCookie = ck
+	if err := config.Save(a.cfgPath, &next); err != nil {
+		return err
+	}
+	a.applyConfig(&next)
+	a.log.Info("夸克网页 Cookie 已自动更新并持久化")
+	return nil
+}
