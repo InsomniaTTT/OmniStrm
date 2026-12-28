@@ -47,8 +47,19 @@ type WishItem struct {
 	Status       WishStatus `json:"status"`
 	Progress     float64    `json:"progress"`
 	Message      string     `json:"message,omitempty"`
+	AutoFollow   bool       `json:"auto_follow,omitempty"`      // 夸克分享是否开启每 2 小时自动增量追更
+	LastFollowAt *time.Time `json:"last_follow_at,omitempty"`   // 最近一次追更检查时间
+	FollowNewCnt int        `json:"follow_new_count,omitempty"` // 累计追更补齐的新文件数
 	CreatedAt    time.Time  `json:"created_at"`
 	UpdatedAt    time.Time  `json:"updated_at"`
+}
+
+// QuarkFollowSummary 描述一次夸克追更巡检的汇总结果。
+type QuarkFollowSummary struct {
+	Checked  int      `json:"checked"`
+	Updated  int      `json:"updated"`
+	NewFiles int      `json:"new_files"`
+	Errors   []string `json:"errors,omitempty"`
 }
 
 // SubmitRequest 描述用户在前端选定资源与存放目录后发起的提交请求。
@@ -88,8 +99,9 @@ type Manager struct {
 	log       *slog.Logger
 	hc        *http.Client
 
-	mu    sync.Mutex
-	items []*WishItem
+	mu       sync.Mutex
+	items    []*WishItem
+	followMu sync.Mutex
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -109,9 +121,10 @@ func NewManager(storePath string, hooks Hooks, log *slog.Logger) *Manager {
 		cancel:    cancel,
 	}
 	m.load()
-	m.wg.Add(2)
+	m.wg.Add(3)
 	go m.pollLoop()
 	go m.quarkKeepAliveLoop()
+	go m.quarkFollowLoop()
 	return m
 }
 
@@ -318,9 +331,14 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*WishItem, err
 		if saveRes.Title != "" && item.Title == rawURL {
 			item.Title = saveRes.Title
 		}
+		item.AutoFollow = true
 		item.Status = StatusScanning
 		item.Progress = 100
-		item.Message = fmt.Sprintf("已 0 秒秒存 %d 项到夸克 %s，正在刷新 Alist 302 并触发增量入库…", saveRes.ItemCount, targetPath)
+		if saveRes.ItemCount == 0 && saveRes.SkippedCount > 0 {
+			item.Message = fmt.Sprintf("目标目录 %s 已有全部 %d 个文件（已开启每 2 小时自动追更），正在刷新入库…", targetPath, saveRes.SkippedCount)
+		} else {
+			item.Message = fmt.Sprintf("已 0 秒秒存 %d 项到夸克 %s（已开启每 2 小时自动追更），正在刷新 Alist 302 并触发增量入库…", saveRes.ItemCount, targetPath)
+		}
 		m.upsert(item)
 		go m.runPostDownloadPipeline(item.ID)
 		return m.copyItem(item), nil
@@ -433,6 +451,132 @@ func (m *Manager) RetrySync(id string) error {
 	}
 	go m.runPostDownloadPipeline(id)
 	return nil
+}
+
+// SetAutoFollow 切换指定夸克许愿记录的自动增量追更开关。
+func (m *Manager) SetAutoFollow(id string, follow bool) (*WishItem, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, it := range m.items {
+		if it.ID == id {
+			it.AutoFollow = follow
+			it.UpdatedAt = time.Now()
+			m.saveLocked()
+			cp := *it
+			return &cp, true
+		}
+	}
+	return nil, false
+}
+
+// quarkFollowLoop 每 2 小时自动巡检全部开启追更的夸克分享链，发现新期/新集立即 0 秒增量转存并刷新 Emby。
+func (m *Manager) quarkFollowLoop() {
+	defer m.wg.Done()
+	ticker := time.NewTicker(2 * time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.ctx.Done():
+			return
+		case <-ticker.C:
+			ctx, cancel := context.WithTimeout(m.ctx, 5*time.Minute)
+			sum, err := m.CheckQuarkFollowNow(ctx)
+			cancel()
+			if err != nil {
+				m.log.Warn("夸克定时追更巡检异常", "err", err)
+			} else if sum.NewFiles > 0 {
+				m.log.Info("夸克定时追更完成", "checked", sum.Checked, "updated", sum.Updated, "new_files", sum.NewFiles)
+			}
+		}
+	}
+}
+
+// CheckQuarkFollowNow 立即检查所有开启自动追更的夸克分享记录，只增量转存新增文件并触发 STRM + Emby 刷新。
+func (m *Manager) CheckQuarkFollowNow(ctx context.Context) (*QuarkFollowSummary, error) {
+	m.followMu.Lock()
+	defer m.followMu.Unlock()
+
+	sum := &QuarkFollowSummary{}
+	cfg := m.hooks.GetConfig()
+	ck := strings.TrimSpace(cfg.Wishlist.QuarkCookie)
+	if ck == "" {
+		return sum, fmt.Errorf("未配置夸克网页 Cookie，无法检查追更")
+	}
+	qc, err := quark.New(ck, cfg.Alist.UserAgent)
+	if err != nil {
+		return sum, err
+	}
+	qc.SetOnCookieUpdated(func(newCK string) {
+		_ = m.hooks.SaveQuarkCookie(newCK)
+	})
+
+	m.mu.Lock()
+	var targets []*WishItem
+	for _, it := range m.items {
+		if it.Kind == "quark" && it.AutoFollow {
+			cp := *it
+			targets = append(targets, &cp)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, it := range targets {
+		if err := ctx.Err(); err != nil {
+			return sum, err
+		}
+		sum.Checked++
+		tCtx, cancel := context.WithTimeout(ctx, 40*time.Second)
+		res, sErr := qc.SyncShareIncremental(tCtx, it.URL, it.Password, it.TargetPath)
+		cancel()
+		now := time.Now()
+		if sErr != nil {
+			sum.Errors = append(sum.Errors, fmt.Sprintf("%s: %v", it.Title, sErr))
+			m.mu.Lock()
+			for _, cur := range m.items {
+				if cur.ID == it.ID {
+					cur.LastFollowAt = &now
+					cur.UpdatedAt = now
+					break
+				}
+			}
+			m.saveLocked()
+			m.mu.Unlock()
+			continue
+		}
+
+		// 维护本地目录别名（防和谐怪名 -> 干净片名）
+		if len(res.RootNames) == 1 {
+			if cleanName := source.ExtractCleanShowTitle(it.Title); cleanName != "" && !strings.EqualFold(cleanName, res.RootNames[0]) {
+				source.SetDirAlias(it.TargetPath, res.RootNames[0], cleanName)
+			}
+		}
+
+		m.mu.Lock()
+		for _, cur := range m.items {
+			if cur.ID == it.ID {
+				cur.LastFollowAt = &now
+				cur.UpdatedAt = now
+				if res.ItemCount > 0 {
+					cur.FollowNewCnt += res.ItemCount
+					cur.Status = StatusScanning
+					cur.Progress = 100
+					cur.Message = fmt.Sprintf("追更发现 %d 个新文件（%s），已 0 秒增量转存到 %s，正在刷新 Emby…",
+						res.ItemCount, strings.Join(res.SavedNames, "、"), it.TargetPath)
+				}
+				break
+			}
+		}
+		m.saveLocked()
+		m.mu.Unlock()
+
+		if res.ItemCount > 0 {
+			sum.Updated++
+			sum.NewFiles += res.ItemCount
+			m.log.Info("夸克追更发现新集", "title", it.Title, "new_files", res.ItemCount, "names", res.SavedNames)
+			go m.runPostDownloadPipeline(it.ID)
+		}
+	}
+	return sum, nil
 }
 
 func (m *Manager) pollLoop() {

@@ -880,22 +880,30 @@
       const b = WISH_STATUS_BADGE[w.status] || { label: w.status, cls: 'gray' };
       const pct = Math.min(100, Math.max(0, Number(w.progress || 0)));
       const showBar = w.status === 'downloading' || w.status === 'scanning' || w.status === 'refreshing';
+      const kindLabel = w.kind === 'quark' ? '夸克4K秒存' : (w.kind === '115' ? '115秒存' : '磁力离线');
+      const followBadge = w.kind === 'quark'
+        ? `<span class="badge ${w.auto_follow ? 'green' : 'gray'}">${w.auto_follow ? '自动追更中（每2h）' : '已暂停追更'}</span>`
+        : '';
       return `<div class="wish-hist-row">
         <div class="wish-hist-main">
           <div class="wish-hist-head">
             <span class="badge ${b.cls}">${esc(b.label)}</span>
-            <span class="badge gray">${w.kind === '115' ? '115秒存' : '磁力离线'}</span>
+            <span class="badge ${w.kind === 'quark' ? 'src-tree' : 'gray'}">${kindLabel}</span>
+            ${followBadge}
+            ${w.follow_new_count > 0 ? `<span class="stat-pill ok">累计追更 +${w.follow_new_count}</span>` : ''}
             <strong>${esc(w.title)}</strong>
           </div>
           <div class="wish-hist-sub">
             <span>存放到：<code>${esc(w.target_path)}</code></span>
             ${w.size_text ? `<span>大小：${esc(w.size_text)}</span>` : ''}
             <span>时间：${esc(fmtTime(w.created_at))}</span>
+            ${w.last_follow_at ? `<span>上次追更：${esc(fmtTime(w.last_follow_at))}</span>` : ''}
           </div>
           ${showBar ? `<div class="wish-prog-wrap"><div class="wish-prog-bar" style="width:${pct}%"></div></div>` : ''}
           ${w.message ? `<div class="wish-hist-msg">${esc(w.message)}</div>` : ''}
         </div>
         <div class="wish-hist-actions">
+          ${w.kind === 'quark' ? `<button type="button" class="btn ghost sm" data-wish-follow="${esc(w.id)}" data-next-follow="${w.auto_follow ? '0' : '1'}">${w.auto_follow ? '暂停追更' : '开启追更'}</button>` : ''}
           ${w.target_task_id && w.status !== 'downloading' ? `<button type="button" class="btn ghost sm" data-wish-retry="${esc(w.id)}" title="重新刷新目录、扫描 STRM 并刷新 Emby">重扫入库</button>` : ''}
           <button type="button" class="btn danger sm" data-wish-del="${esc(w.id)}">移除</button>
         </div>
@@ -1444,6 +1452,25 @@
 
   $('btn-wish-refresh-list').onclick = () => refreshWishList().then(() => toast('已刷新许愿进度')).catch(err => toast(err.message, true));
 
+  $('btn-wish-follow-now').onclick = async () => {
+    const btn = $('btn-wish-follow-now');
+    btn.disabled = true;
+    btn.textContent = '正在检查新期数…';
+    try {
+      const sum = await api('/api/wish/follow-now', { method: 'POST' });
+      const msg = sum.new_files > 0
+        ? `夸克追更完成：检查 ${sum.checked} 部，发现 ${sum.updated} 部更新（+${sum.new_files} 个新文件，已自动入库并刷新 Emby）`
+        : `夸克追更检查完成：已检查 ${sum.checked} 部，暂无新更新`;
+      toast(msg);
+      await refreshWishList();
+    } catch (err) {
+      toast('检查追更失败：' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '🔄 立即检查夸克追更';
+    }
+  };
+
   // --- 夸克网盘 QuarkTV 302 扫码登录管理 ---
   async function loadQuarkStatusCard() {
     const el = $('quark-status-line');
@@ -1607,7 +1634,22 @@
   $('wish-history-list').onclick = async e => {
     const btn = e.target.closest('button');
     if (!btn) return;
-    const { wishRetry, wishDel } = btn.dataset;
+    const { wishRetry, wishDel, wishFollow, nextFollow } = btn.dataset;
+    if (wishFollow) {
+      btn.disabled = true;
+      try {
+        await api(`/api/wish/${encodeURIComponent(wishFollow)}/follow`, {
+          method: 'PUT',
+          body: JSON.stringify({ auto_follow: nextFollow === '1' }),
+        });
+        toast(nextFollow === '1' ? '已开启每 2 小时自动增量追更' : '已暂停自动追更');
+        await refreshWishList();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+      return;
+    }
     if (wishRetry) {
       btn.disabled = true;
       try {

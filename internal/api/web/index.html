@@ -238,9 +238,12 @@
           <div class="card-head">
             <div>
               <h3>我的许愿与自动入库进度</h3>
-              <p class="muted">提交后后台自动追踪 115 离线进度；完成后立刻刷新 Alist 目录缓存、增量生成 STRM + 自动补中文字幕并通知 Emby 扫库</p>
+              <p class="muted">115 离线自动轮询入库；<strong>夸克 4K 分享默认开启每 2 小时自动增量追更</strong>（仅转存新出的期数/集数，绝不重复占空间），完成后自动生成 302 STRM 并刷新 Emby</p>
             </div>
-            <button type="button" class="btn ghost sm" id="btn-wish-refresh-list">刷新进度</button>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn primary sm" id="btn-wish-follow-now">🔄 立即检查夸克追更</button>
+              <button type="button" class="btn ghost sm" id="btn-wish-refresh-list">刷新进度</button>
+            </div>
           </div>
           <div id="wish-history-list" class="wish-history-list">
             <div class="logs-empty">暂无许愿记录，在上方输入片名搜索或直贴链接即可开始。</div>

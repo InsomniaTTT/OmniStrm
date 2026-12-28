@@ -58,9 +58,260 @@ type QuotaInfo struct {
 
 // SaveResult 描述一次夸克分享 0 秒秒存的结果。
 type SaveResult struct {
-	Title     string   `json:"title"`
-	ItemCount int      `json:"item_count"`
-	RootNames []string `json:"root_names,omitempty"`
+	Title        string   `json:"title"`
+	ItemCount    int      `json:"item_count"`
+	SkippedCount int      `json:"skipped_count,omitempty"`
+	RootNames    []string `json:"root_names,omitempty"`
+	SavedNames   []string `json:"saved_names,omitempty"`
+}
+
+type shareEntry struct {
+	FID           string `json:"fid"`
+	FileName      string `json:"file_name"`
+	Dir           bool   `json:"dir"`
+	ShareFIDToken string `json:"share_fid_token"`
+}
+
+type driveEntry struct {
+	FID      string `json:"fid"`
+	FileName string `json:"file_name"`
+	Dir      bool   `json:"dir"`
+}
+
+func (c *Client) listDriveDir(ctx context.Context, parentFID string) ([]driveEntry, error) {
+	var all []driveEntry
+	for page := 1; page <= 10; page++ {
+		u := fmt.Sprintf("%s/file/sort?pr=ucpro&fr=pc&uc_param_str=&pdir_fid=%s&_page=%d&_size=100&_fetch_total=1&_fetch_sub_dirs=0&_sort=file_type:asc,updated_at:desc",
+			quarkDriveBase, url.QueryEscape(parentFID), page)
+		_, _, data, err := c.doJSON(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			List []driveEntry `json:"list"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return nil, err
+		}
+		all = append(all, parsed.List...)
+		if len(parsed.List) < 100 {
+			break
+		}
+	}
+	return all, nil
+}
+
+func (c *Client) listShareDir(ctx context.Context, pwdID, stoken, pdirFID string) ([]shareEntry, error) {
+	var all []shareEntry
+	for page := 1; page <= 10; page++ {
+		u := fmt.Sprintf("%s/share/sharepage/detail?pr=ucpro&fr=pc&uc_param_str=&pwd_id=%s&stoken=%s&pdir_fid=%s&force=0&_page=%d&_size=100&_fetch_banner=0&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,updated_at:desc",
+			quarkDriveBase, url.QueryEscape(pwdID), url.QueryEscape(stoken), url.QueryEscape(pdirFID), page)
+		_, _, data, err := c.doJSON(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		var parsed struct {
+			List []shareEntry `json:"list"`
+		}
+		if err := json.Unmarshal(data, &parsed); err != nil {
+			return nil, err
+		}
+		all = append(all, parsed.List...)
+		if len(parsed.List) < 100 {
+			break
+		}
+	}
+	return all, nil
+}
+
+func (c *Client) saveShareBatch(ctx context.Context, pwdID, stoken, sharePdirFID, toPdirFID string, entries []shareEntry) error {
+	if len(entries) == 0 {
+		return nil
+	}
+	fidList := make([]string, 0, len(entries))
+	tokList := make([]string, 0, len(entries))
+	for _, it := range entries {
+		if it.FID == "" {
+			continue
+		}
+		fidList = append(fidList, it.FID)
+		tokList = append(tokList, it.ShareFIDToken)
+	}
+	if len(fidList) == 0 {
+		return nil
+	}
+	saveURL := quarkDriveBase + "/share/sharepage/save?pr=ucpro&fr=pc&uc_param_str="
+	_, _, saveData, err := c.doJSON(ctx, http.MethodPost, saveURL, map[string]any{
+		"fid_list":       fidList,
+		"fid_token_list": tokList,
+		"to_pdir_fid":    toPdirFID,
+		"pwd_id":         pwdID,
+		"stoken":         stoken,
+		"pdir_fid":       sharePdirFID,
+		"scene":          "link",
+	})
+	if err != nil {
+		return fmt.Errorf("夸克转存提交失败: %w", err)
+	}
+	var saveResp struct {
+		TaskID string `json:"task_id"`
+	}
+	if err := json.Unmarshal(saveData, &saveResp); err != nil {
+		return err
+	}
+	if saveResp.TaskID == "" {
+		return nil
+	}
+	for i := 0; i < 25; i++ {
+		taskURL := fmt.Sprintf("%s/task?pr=ucpro&fr=pc&uc_param_str=&task_id=%s&retry_index=%d",
+			quarkDriveBase, url.QueryEscape(saveResp.TaskID), i)
+		_, _, tData, tErr := c.doJSON(ctx, http.MethodGet, taskURL, nil)
+		if tErr != nil {
+			return fmt.Errorf("查询夸克转存任务失败: %w", tErr)
+		}
+		var tResp struct {
+			Status  int    `json:"status"`
+			Message string `json:"message"`
+		}
+		_ = json.Unmarshal(tData, &tResp)
+		if tResp.Status == 2 {
+			return nil
+		}
+		if tResp.Status == 3 {
+			return fmt.Errorf("夸克转存失败（可能是空间不足或文件数超限）: %s", tResp.Message)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(600 * time.Millisecond):
+		}
+	}
+	return nil
+}
+
+// SyncShareIncremental 对比夸克分享链接与目标网盘目录，仅 0 秒增量转存尚未存在的新增文件/新子目录
+// （首次保存全量转存，后续追更自动跳过已有文件，绝不重复占用网盘空间）。
+func (c *Client) SyncShareIncremental(ctx context.Context, rawURL, password, targetPath string) (*SaveResult, error) {
+	pwdID, passcode, ok := ParseShareLink(rawURL, password)
+	if !ok {
+		return nil, fmt.Errorf("不是有效的夸克分享链接")
+	}
+
+	tokURL := quarkDriveBase + "/share/sharepage/token?pr=ucpro&fr=pc&uc_param_str="
+	_, _, tokData, err := c.doJSON(ctx, http.MethodPost, tokURL, map[string]any{
+		"pwd_id":   pwdID,
+		"passcode": passcode,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("解析夸克分享口令失败: %w", err)
+	}
+	var tokResp struct {
+		Stoken string `json:"stoken"`
+		Title  string `json:"title"`
+	}
+	if err := json.Unmarshal(tokData, &tokResp); err != nil || tokResp.Stoken == "" {
+		return nil, fmt.Errorf("夸克分享链接已失效或提取码错误")
+	}
+
+	toPdirFID, err := c.EnsureFolder(ctx, targetPath)
+	if err != nil {
+		return nil, err
+	}
+
+	res := &SaveResult{Title: strings.TrimSpace(tokResp.Title)}
+	if err := c.syncShareDirRecursive(ctx, pwdID, tokResp.Stoken, "0", toPdirFID, 0, res); err != nil {
+		return nil, err
+	}
+	if res.Title == "" && len(res.RootNames) > 0 {
+		res.Title = res.RootNames[0]
+	}
+	return res, nil
+}
+
+func (c *Client) syncShareDirRecursive(ctx context.Context, pwdID, stoken, sharePdirFID, drivePdirFID string, depth int, res *SaveResult) error {
+	if depth > 4 {
+		return nil
+	}
+	shareItems, err := c.listShareDir(ctx, pwdID, stoken, sharePdirFID)
+	if err != nil {
+		return fmt.Errorf("读取夸克分享文件列表失败: %w", err)
+	}
+	if depth == 0 {
+		if len(shareItems) == 0 {
+			return fmt.Errorf("夸克分享目录为空或已被删除")
+		}
+		for _, it := range shareItems {
+			if fn := strings.TrimSpace(it.FileName); fn != "" {
+				res.RootNames = append(res.RootNames, fn)
+			}
+		}
+	}
+
+	driveItems, err := c.listDriveDir(ctx, drivePdirFID)
+	if err != nil {
+		return fmt.Errorf("读取夸克目标目录失败: %w", err)
+	}
+	existingDirs := map[string]string{}
+	existingFiles := map[string]bool{}
+	for _, d := range driveItems {
+		k := strings.ToLower(strings.TrimSpace(d.FileName))
+		if k == "" {
+			continue
+		}
+		if d.Dir {
+			existingDirs[k] = d.FID
+		} else {
+			existingFiles[k] = true
+		}
+	}
+
+	var toSave []shareEntry
+	var subDirsToRecurse [][2]string // [shareFID, driveFID]
+	for _, it := range shareItems {
+		nameKey := strings.ToLower(strings.TrimSpace(it.FileName))
+		if nameKey == "" || it.FID == "" {
+			continue
+		}
+		if it.Dir {
+			if existFID, ok := existingDirs[nameKey]; ok {
+				// 目标网盘已有同名目录：递归对比内部新增集数
+				subDirsToRecurse = append(subDirsToRecurse, [2]string{it.FID, existFID})
+			} else {
+				// 目标网盘尚无该目录：整目录一次性 0 秒转存
+				toSave = append(toSave, it)
+			}
+		} else {
+			if existingFiles[nameKey] {
+				res.SkippedCount++
+			} else {
+				toSave = append(toSave, it)
+			}
+		}
+	}
+
+	if len(toSave) > 0 {
+		if err := c.saveShareBatch(ctx, pwdID, stoken, sharePdirFID, drivePdirFID, toSave); err != nil {
+			return err
+		}
+		res.ItemCount += len(toSave)
+		for _, it := range toSave {
+			if len(res.SavedNames) < 12 {
+				res.SavedNames = append(res.SavedNames, it.FileName)
+			}
+		}
+	}
+
+	for _, pair := range subDirsToRecurse {
+		if err := c.syncShareDirRecursive(ctx, pwdID, stoken, pair[0], pair[1], depth+1, res); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SaveShareLink 将夸克分享链接 0 秒增量秒存到目标目录（如 /quark/RealityTV）。
+func (c *Client) SaveShareLink(ctx context.Context, rawURL, password, targetPath string) (*SaveResult, error) {
+	return c.SyncShareIncremental(ctx, rawURL, password, targetPath)
 }
 
 // Client 是夸克网盘网页端 API 客户端（用于 0 秒秒存分享链到指定目录，支持 Set-Cookie 自动滑动续期）。
@@ -313,129 +564,6 @@ func (c *Client) createDir(ctx context.Context, parentFID, name string) (string,
 		return "", fmt.Errorf("创建夸克目录 %s 未返回 fid", name)
 	}
 	return parsed.FID, nil
-}
-
-// SaveShareLink 将夸克分享链接 0 秒秒存到目标目录（如 /quark/RealityTV）。
-func (c *Client) SaveShareLink(ctx context.Context, rawURL, password, targetPath string) (*SaveResult, error) {
-	pwdID, passcode, ok := ParseShareLink(rawURL, password)
-	if !ok {
-		return nil, fmt.Errorf("不是有效的夸克分享链接")
-	}
-
-	// 1. 获取 stoken
-	tokURL := quarkDriveBase + "/share/sharepage/token?pr=ucpro&fr=pc&uc_param_str="
-	_, _, tokData, err := c.doJSON(ctx, http.MethodPost, tokURL, map[string]any{
-		"pwd_id":   pwdID,
-		"passcode": passcode,
-	})
-	if err != nil {
-		return nil, fmt.Errorf("解析夸克分享口令失败: %w", err)
-	}
-	var tokResp struct {
-		Stoken string `json:"stoken"`
-		Title  string `json:"title"`
-	}
-	if err := json.Unmarshal(tokData, &tokResp); err != nil || tokResp.Stoken == "" {
-		return nil, fmt.Errorf("夸克分享链接已失效或提取码错误")
-	}
-
-	// 2. 获取分享根目录内容列表
-	detURL := fmt.Sprintf("%s/share/sharepage/detail?pr=ucpro&fr=pc&uc_param_str=&pwd_id=%s&stoken=%s&pdir_fid=0&force=0&_page=1&_size=100&_fetch_banner=0&_fetch_share=1&_fetch_total=1&_sort=file_type:asc,updated_at:desc",
-		quarkDriveBase, url.QueryEscape(pwdID), url.QueryEscape(tokResp.Stoken))
-	_, _, detData, err := c.doJSON(ctx, http.MethodGet, detURL, nil)
-	if err != nil {
-		return nil, fmt.Errorf("读取夸克分享文件列表失败: %w", err)
-	}
-	var detResp struct {
-		List []struct {
-			FID           string `json:"fid"`
-			FileName      string `json:"file_name"`
-			ShareFIDToken string `json:"share_fid_token"`
-		} `json:"list"`
-	}
-	if err := json.Unmarshal(detData, &detResp); err != nil {
-		return nil, err
-	}
-	if len(detResp.List) == 0 {
-		return nil, fmt.Errorf("夸克分享目录为空或已被删除")
-	}
-
-	fidList := make([]string, 0, len(detResp.List))
-	tokList := make([]string, 0, len(detResp.List))
-	rootNames := make([]string, 0, len(detResp.List))
-	for _, it := range detResp.List {
-		if it.FID == "" {
-			continue
-		}
-		fidList = append(fidList, it.FID)
-		tokList = append(tokList, it.ShareFIDToken)
-		if fn := strings.TrimSpace(it.FileName); fn != "" {
-			rootNames = append(rootNames, fn)
-		}
-	}
-
-	// 3. 确保目标目录存在并执行秒存
-	toPdirFID, err := c.EnsureFolder(ctx, targetPath)
-	if err != nil {
-		return nil, err
-	}
-	saveURL := quarkDriveBase + "/share/sharepage/save?pr=ucpro&fr=pc&uc_param_str="
-	_, _, saveData, err := c.doJSON(ctx, http.MethodPost, saveURL, map[string]any{
-		"fid_list":       fidList,
-		"fid_token_list": tokList,
-		"to_pdir_fid":    toPdirFID,
-		"pwd_id":         pwdID,
-		"stoken":         tokResp.Stoken,
-		"pdir_fid":       "0",
-		"scene":          "link",
-	})
-	if err != nil {
-		return nil, fmt.Errorf("夸克转存提交失败: %w", err)
-	}
-	var saveResp struct {
-		TaskID string `json:"task_id"`
-	}
-	if err := json.Unmarshal(saveData, &saveResp); err != nil {
-		return nil, err
-	}
-
-	// 4. 轮询夸克异步转存任务（通常 < 1 秒完成）
-	if saveResp.TaskID != "" {
-		for i := 0; i < 20; i++ {
-			taskURL := fmt.Sprintf("%s/task?pr=ucpro&fr=pc&uc_param_str=&task_id=%s&retry_index=%d",
-				quarkDriveBase, url.QueryEscape(saveResp.TaskID), i)
-			_, _, tData, tErr := c.doJSON(ctx, http.MethodGet, taskURL, nil)
-			if tErr != nil {
-				return nil, fmt.Errorf("查询夸克转存任务失败: %w", tErr)
-			}
-			var tResp struct {
-				Status  int    `json:"status"`
-				Message string `json:"message"`
-			}
-			_ = json.Unmarshal(tData, &tResp)
-			if tResp.Status == 2 {
-				break
-			}
-			if tResp.Status == 3 {
-				return nil, fmt.Errorf("夸克转存失败（可能是空间不足或文件数超限）: %s", tResp.Message)
-			}
-			select {
-			case <-ctx.Done():
-				return nil, ctx.Err()
-			case <-time.After(600 * time.Millisecond):
-			}
-		}
-	}
-
-	title := strings.TrimSpace(tokResp.Title)
-	if title == "" && len(detResp.List) > 0 {
-		title = detResp.List[0].FileName
-	}
-	return &SaveResult{
-		Title:     title,
-		ItemCount: len(fidList),
-		RootNames: rootNames,
-	}, nil
 }
 
 func formatBytes(n int64) string {

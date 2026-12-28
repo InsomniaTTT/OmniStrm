@@ -102,6 +102,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/wish/list", s.requireAuth(s.wishList))
 	s.mux.HandleFunc("DELETE /api/wish/{id}", s.requireAuth(s.wishDelete))
 	s.mux.HandleFunc("POST /api/wish/{id}/retry", s.requireAuth(s.wishRetry))
+	s.mux.HandleFunc("PUT /api/wish/{id}/follow", s.requireAuth(s.wishSetFollow))
+	s.mux.HandleFunc("POST /api/wish/follow-now", s.requireAuth(s.wishFollowNow))
 	s.mux.HandleFunc("GET /api/quark/status", s.requireAuth(s.quarkStatus))
 	s.mux.HandleFunc("POST /api/quark/qr/start", s.requireAuth(s.quarkQRStart))
 	s.mux.HandleFunc("POST /api/quark/qr/confirm", s.requireAuth(s.quarkQRConfirm))
@@ -502,6 +504,45 @@ func (s *Server) wishRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "retrying"})
+}
+
+func (s *Server) wishSetFollow(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req struct {
+		AutoFollow bool `json:"auto_follow"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体非法")
+		return
+	}
+	item, ok := s.app.Wishlist().SetAutoFollow(r.PathValue("id"), req.AutoFollow)
+	if !ok {
+		writeError(w, http.StatusNotFound, "许愿记录不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, item)
+}
+
+func (s *Server) wishFollowNow(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)
+	defer cancel()
+	sum, err := s.app.Wishlist().CheckQuarkFollowNow(ctx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
 }
 
 // --- 夸克网盘 QuarkTV 302 扫码登录与状态接口 ---
