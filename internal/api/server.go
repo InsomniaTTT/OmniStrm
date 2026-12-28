@@ -20,6 +20,7 @@ import (
 	"strm-gen/internal/auth"
 	"strm-gen/internal/config"
 	"strm-gen/internal/emby"
+	"strm-gen/internal/quark"
 	"strm-gen/internal/source"
 	"strm-gen/internal/strm"
 	"strm-gen/internal/tvbox"
@@ -101,6 +102,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/wish/list", s.requireAuth(s.wishList))
 	s.mux.HandleFunc("DELETE /api/wish/{id}", s.requireAuth(s.wishDelete))
 	s.mux.HandleFunc("POST /api/wish/{id}/retry", s.requireAuth(s.wishRetry))
+	s.mux.HandleFunc("GET /api/quark/status", s.requireAuth(s.quarkStatus))
+	s.mux.HandleFunc("POST /api/quark/qr/start", s.requireAuth(s.quarkQRStart))
+	s.mux.HandleFunc("POST /api/quark/qr/confirm", s.requireAuth(s.quarkQRConfirm))
 	s.mux.HandleFunc("GET /api/tvbox/state", s.requireAuth(s.tvboxState))
 	s.mux.HandleFunc("POST /api/tvbox/search", s.requireAuth(s.tvboxSearch))
 	s.mux.HandleFunc("POST /api/tvbox/preview", s.requireAuth(s.tvboxPreview))
@@ -425,9 +429,12 @@ func (s *Server) wishTargets(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 	quota, qErr := s.app.Wishlist().Quota(ctx)
+	quarkTV, _ := quark.GetAlistQuarkStatus(ctx, cfg.Alist.BaseURL, cfg.Alist.Token)
 	out := map[string]any{
 		"targets":           s.app.Wishlist().Targets(),
 		"pansou_configured": strings.TrimSpace(cfg.Wishlist.PanSouURL) != "",
+		"quark_tv":          quarkTV,
+		"quark_cookie_set":  strings.TrimSpace(cfg.Wishlist.QuarkCookie) != "",
 		"emby_configured":   strings.TrimSpace(cfg.Emby.URL) != "" && strings.TrimSpace(cfg.Emby.APIKey) != "",
 	}
 	if quota != nil {
@@ -493,6 +500,65 @@ func (s *Server) wishRetry(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]string{"status": "retrying"})
+}
+
+// --- 夸克网盘 QuarkTV 302 扫码登录与状态接口 ---
+
+func (s *Server) quarkStatus(w http.ResponseWriter, r *http.Request) {
+	cfg := s.app.Config()
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
+	defer cancel()
+	st, err := quark.GetAlistQuarkStatus(ctx, cfg.Alist.BaseURL, cfg.Alist.Token)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	out := map[string]any{
+		"tv":         st,
+		"cookie_set": strings.TrimSpace(cfg.Wishlist.QuarkCookie) != "",
+	}
+	if ck := strings.TrimSpace(cfg.Wishlist.QuarkCookie); ck != "" {
+		if qc, err := quark.New(ck, cfg.Alist.UserAgent); err == nil {
+			if q, qErr := qc.GetQuota(ctx); qErr == nil {
+				out["quota"] = q
+			} else {
+				out["quota_error"] = qErr.Error()
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func (s *Server) quarkQRStart(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	cfg := s.app.Config()
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	st, err := quark.StartAlistQuarkQR(ctx, cfg.Alist.BaseURL, cfg.Alist.Token)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+
+func (s *Server) quarkQRConfirm(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	cfg := s.app.Config()
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	st, err := quark.ConfirmAlistQuarkQR(ctx, cfg.Alist.BaseURL, cfg.Alist.Token)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // --- 内置 TVBox M3U8 去广告代理与 reality TV 追剧接口 ---

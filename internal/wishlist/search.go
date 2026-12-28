@@ -19,6 +19,7 @@ import (
 
 	"strm-gen/internal/cloud115"
 	"strm-gen/internal/config"
+	"strm-gen/internal/quark"
 	"strm-gen/internal/source"
 )
 
@@ -229,7 +230,7 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 func searchPanSou(ctx context.Context, hc *http.Client, baseURL, query string) ([]SearchResult, error) {
 	payload, _ := json.Marshal(map[string]any{
 		"kw":          query,
-		"cloud_types": []string{"115", "magnet", "ed2k"},
+		"cloud_types": []string{"115", "quark", "magnet", "ed2k"},
 	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/api/search", bytes.NewReader(payload))
 	if err != nil {
@@ -269,7 +270,7 @@ func searchPanSou(ctx context.Context, hc *http.Client, baseURL, query string) (
 	var out []SearchResult
 	for kindKey, list := range parsed.Data.MergedByType {
 		k := strings.ToLower(kindKey)
-		if k != "115" && k != "magnet" && k != "ed2k" {
+		if k != "115" && k != "quark" && k != "magnet" && k != "ed2k" {
 			continue
 		}
 		for _, it := range list {
@@ -320,6 +321,14 @@ func formatPanSouSource(raw, kind string) (label, group string) {
 			name = "PanSou"
 		}
 		return "115秒存·" + name, "pan115"
+	}
+	if kind == "quark" {
+		name := strings.TrimPrefix(raw, "tg:")
+		name = strings.TrimPrefix(name, "plugin:")
+		if name == "" {
+			name = "PanSou"
+		}
+		return "夸克秒存·" + name, "quark"
 	}
 	pluginNames := map[string]string{
 		"plugin:clxiong":      "磁力熊",
@@ -686,6 +695,12 @@ func rankAndDedupResults(raw []SearchResult, meta *MediaMeta) []SearchResult {
 			} else {
 				key = "url:" + strings.ToLower(r.URL)
 			}
+		case r.Kind == "quark":
+			if pwdID, _, ok := quark.ParseShareLink(r.URL, r.Password); ok {
+				key = "quark:" + strings.ToLower(pwdID)
+			} else {
+				key = "url:" + strings.ToLower(r.URL)
+			}
 		case r.InfoHash != "":
 			key = "btih:" + strings.ToLower(r.InfoHash)
 		default:
@@ -730,7 +745,10 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 
 	if r.Kind == "115" {
 		pts += 45
-		tags = append(tags, "0秒秒存")
+		tags = append(tags, "115 0秒秒存")
+	} else if r.Kind == "quark" {
+		pts += 44
+		tags = append(tags, "夸克 302秒存")
 	}
 
 	switch {
@@ -762,7 +780,7 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 		pts += 18
 	}
 
-	if r.Kind != "115" {
+	if r.Kind != "115" && r.Kind != "quark" {
 		switch {
 		case r.Seeders >= 100:
 			pts += 22

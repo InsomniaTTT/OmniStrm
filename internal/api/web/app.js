@@ -198,6 +198,8 @@
       loadWishMetaAndHistory().catch(() => {});
     } else if (view === 'tvbox') {
       loadTVBoxState().catch(() => {});
+    } else if (view === 'sources') {
+      loadQuarkStatusCard().catch(() => {});
     }
   }
 
@@ -214,6 +216,7 @@
 
     $('wish-pansou-url').value = config.wishlist?.pansou_url || '';
     $('wish-cookie115').value = config.wishlist?.cookie_115 || '';
+    $('wish-quark-cookie').value = config.wishlist?.quark_cookie || '';
     $('wish-torznab-url').value = config.wishlist?.torznab_url || '';
     $('wish-torznab-key').value = config.wishlist?.torznab_key || '';
     $('emby-url').value = config.emby?.url || '';
@@ -770,6 +773,11 @@
     } else if (tData.quota_error) {
       pills.push(`<span class="badge red" title="${esc(tData.quota_error)}">115 未就绪</span>`);
     }
+    if (tData.quark_tv?.healthy) {
+      pills.push(`<button type="button" class="badge green badge-btn" data-open-quark-qr title="点击可重新扫码刷新夸克 302 登录">夸克 302 已就绪${tData.quark_cookie_set ? '+秒存' : ''}</button>`);
+    } else {
+      pills.push(`<button type="button" class="badge amber badge-btn" data-open-quark-qr title="点击扫码登录夸克 QuarkTV 302">⚠ 夸克 302 未登录（点此扫码）</button>`);
+    }
     pills.push(tData.pansou_configured
       ? '<span class="badge src-openlist">PanSou 中文聚合已接通</span>'
       : '<span class="badge gray">PanSou 未配置</span>');
@@ -816,7 +824,7 @@
     // 更新筛选计数
     document.querySelectorAll('#wish-source-filters .pill').forEach(p => {
       const k = p.dataset.wsrc;
-      const baseLabels = { all: '全部', pan115: '115 秒存', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV 美剧', mikan: '蜜柑动漫' };
+      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K 秒存', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV 美剧', mikan: '蜜柑动漫' };
       const cnt = k === 'all' ? results.length : (source_counts[k] || 0);
       p.textContent = `${baseLabels[k] || k} (${cnt})`;
       p.classList.toggle('active', k === wishSourceFilter);
@@ -834,12 +842,14 @@
 
     box.innerHTML = visible.map(r => {
       const is115 = r.kind === '115';
-      const actionLabel = is115 ? '一键秒存 115' : '推送 115 离线';
-      return `<div class="wish-res-item ${is115 ? 'is-115' : ''}">
+      const isQuark = r.kind === 'quark';
+      const isInstant = is115 || isQuark;
+      const actionLabel = isQuark ? '一键秒存夸克' : (is115 ? '一键秒存 115' : '推送 115 离线');
+      return `<div class="wish-res-item ${isInstant ? 'is-115' : ''}">
         <div class="wish-res-main">
           <div class="wish-res-title">${esc(r.title)}</div>
           <div class="wish-res-meta">
-            <span class="badge ${is115 ? 'green' : 'src-openlist'}">${esc(r.source)}</span>
+            <span class="badge ${isQuark ? 'src-tree' : (is115 ? 'green' : 'src-openlist')}">${esc(r.source)}</span>
             ${r.quality ? `<span class="badge amber">${esc(r.quality)}</span>` : ''}
             ${r.size_text ? `<span class="stat-pill">${esc(r.size_text)}</span>` : ''}
             ${r.seeders > 0 ? `<span class="stat-pill ok">做种 ${r.seeders}</span>` : ''}
@@ -848,7 +858,7 @@
           </div>
         </div>
         <div class="wish-res-actions">
-          <button type="button" class="btn ${is115 ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
+          <button type="button" class="btn ${isInstant ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
           <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制链接">复制</button>
         </div>
       </div>`;
@@ -1294,6 +1304,7 @@
         next.wishlist = {
           pansou_url: $('wish-pansou-url').value.trim(),
           cookie_115: $('wish-cookie115').value.trim(),
+          quark_cookie: $('wish-quark-cookie').value.trim(),
           torznab_url: $('wish-torznab-url').value.trim(),
           torznab_key: $('wish-torznab-key').value.trim(),
         };
@@ -1383,14 +1394,21 @@
       return;
     }
     if (wishPick) {
-      const target = wishTargets[parseInt($('wish-target').value, 10)];
+      let target = wishTargets[parseInt($('wish-target').value, 10)];
+      if (item.kind === 'quark' && (!target || target.cloud !== 'quark')) {
+        const qTarget = wishTargets.find(t => t.cloud === 'quark');
+        if (qTarget) target = qTarget;
+      } else if (item.kind !== 'quark' && target && target.cloud === 'quark') {
+        const c115Target = wishTargets.find(t => t.cloud !== 'quark');
+        if (c115Target) target = c115Target;
+      }
       if (!target) {
         toast('请先选择存放位置', true);
         return;
       }
       btn.disabled = true;
       const oldText = btn.textContent;
-      btn.textContent = item.kind === '115' ? '正在秒存…' : '提交中…';
+      btn.textContent = (item.kind === '115' || item.kind === 'quark') ? '正在秒存…' : '提交中…';
       try {
         await api('/api/wish/submit', {
           method: 'POST',
@@ -1406,7 +1424,9 @@
             target_label: target.label,
           }),
         });
-        toast(item.kind === '115' ? `已 0 秒秒存到 ${target.source_path}，正在自动入库并刷新 Emby！` : `已推送 115 离线（目标 ${target.source_path}），完成后自动扫库刷新 Emby`);
+        toast((item.kind === '115' || item.kind === 'quark')
+          ? `已 0 秒秒存到 ${target.source_path}，正在自动入库并刷新 Emby！`
+          : `已推送 115 离线（目标 ${target.source_path}），完成后自动扫库刷新 Emby`);
         await refreshWishList();
         btn.textContent = '已提交 ✓';
       } catch (err) {
@@ -1418,6 +1438,98 @@
   };
 
   $('btn-wish-refresh-list').onclick = () => refreshWishList().then(() => toast('已刷新许愿进度')).catch(err => toast(err.message, true));
+
+  // --- 夸克网盘 QuarkTV 302 扫码登录管理 ---
+  async function loadQuarkStatusCard() {
+    const el = $('quark-status-line');
+    if (!el) return;
+    el.classList.remove('hidden');
+    el.className = 'inline-result';
+    el.textContent = '正在检测 Alist QuarkTV 302 挂载状态…';
+    try {
+      const res = await api('/api/quark/status');
+      const tv = res.tv || {};
+      const parts = [];
+      if (tv.healthy) {
+        parts.push(`QuarkTV 302 直链正常（${tv.mount_path || '/quark'}）`);
+      } else {
+        parts.push(`QuarkTV 302 未就绪：${tv.message || '请重新扫码登录'}`);
+      }
+      if (res.quota?.total_text) {
+        parts.push(`网页秒存已就绪（${res.quota.member_type || '会员'} · 剩余 ${res.quota.free_text} / 总 ${res.quota.total_text}）`);
+      } else if (res.quota_error) {
+        parts.push(`网页 Cookie 异常：${res.quota_error}`);
+      } else if (!res.cookie_set) {
+        parts.push('未填网页 Cookie（仅影响一键秒存，不影响 302 播放）');
+      }
+      showInlineResult(el, !!tv.healthy, parts.join(' ｜ '));
+    } catch (err) {
+      showInlineResult(el, false, err.message);
+    }
+  }
+
+  function setQuarkQRStatus(msg, tone) {
+    const el = $('quark-qr-status');
+    el.textContent = msg;
+    el.className = 'tvbox-preview-status' + (tone ? ' ' + tone : '');
+  }
+
+  async function requestQuarkQRCode() {
+    const img = $('quark-qr-img');
+    img.classList.add('hidden');
+    setQuarkQRStatus('正在向 Alist 申请最新夸克 TV 登录二维码…');
+    try {
+      const st = await api('/api/quark/qr/start', { method: 'POST' });
+      if (st.qr_data_url) {
+        img.src = st.qr_data_url;
+        img.classList.remove('hidden');
+        setQuarkQRStatus('请用手机「夸克 App」扫码并在手机端点击确认授权，然后点下方「我已扫码，确认激活」', 'warn');
+      } else if (st.healthy) {
+        setQuarkQRStatus('✅ QuarkTV 302 已处于登录可用状态', 'ok');
+      } else {
+        setQuarkQRStatus('未能获取二维码：' + (st.message || '请稍后重试'), 'err');
+      }
+    } catch (err) {
+      setQuarkQRStatus('❌ 获取二维码失败：' + err.message, 'err');
+    }
+  }
+
+  function openQuarkQRModal() {
+    $('quark-qr-mask').classList.add('show');
+    requestQuarkQRCode();
+  }
+
+  $('btn-quark-check').onclick = () => loadQuarkStatusCard();
+  $('btn-quark-qr-open').onclick = openQuarkQRModal;
+  $('wish-status-pills').onclick = e => {
+    if (e.target.closest('[data-open-quark-qr]')) openQuarkQRModal();
+  };
+  $('btn-quark-qr-refresh').onclick = requestQuarkQRCode;
+  $('btn-quark-qr-close').onclick = () => $('quark-qr-mask').classList.remove('show');
+  $('btn-quark-qr-cancel').onclick = () => $('quark-qr-mask').classList.remove('show');
+  $('quark-qr-mask').onclick = e => { if (e.target === $('quark-qr-mask')) $('quark-qr-mask').classList.remove('show'); };
+  $('btn-quark-qr-confirm').onclick = async () => {
+    const btn = $('btn-quark-qr-confirm');
+    btn.disabled = true;
+    btn.textContent = '正在激活验证…';
+    try {
+      const st = await api('/api/quark/qr/confirm', { method: 'POST' });
+      if (st.healthy) {
+        setQuarkQRStatus('✅ 夸克 QuarkTV 302 直链登录成功并已生效！', 'ok');
+        toast('夸克 QuarkTV 302 直链已激活');
+        setTimeout(() => $('quark-qr-mask').classList.remove('show'), 900);
+        loadQuarkStatusCard().catch(() => {});
+        if (currentView === 'wish') loadWishMetaAndHistory().catch(() => {});
+      } else {
+        setQuarkQRStatus('⚠ ' + (st.message || '尚未确认扫码，请确认手机端已点同意后再试'), 'warn');
+      }
+    } catch (err) {
+      setQuarkQRStatus('❌ 激活失败：' + err.message, 'err');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✅ 我已扫码，确认激活';
+    }
+  };
 
   $('wish-history-list').onclick = async e => {
     const btn = e.target.closest('button');

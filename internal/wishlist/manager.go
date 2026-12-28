@@ -16,6 +16,7 @@ import (
 	"strm-gen/internal/alist"
 	"strm-gen/internal/cloud115"
 	"strm-gen/internal/config"
+	"strm-gen/internal/quark"
 )
 
 // WishStatus 描述单条许愿记录的闭环生命周期状态。
@@ -67,6 +68,7 @@ type TargetOption struct {
 	TaskID     string `json:"task_id,omitempty"`
 	Label      string `json:"label"`
 	SourcePath string `json:"source_path"`
+	Cloud      string `json:"cloud"` // "115" | "quark"
 }
 
 // Hooks 解耦 wishlist 管理器与 app 核心（获取 Alist/115/Emby 客户端与触发增量任务）。
@@ -164,16 +166,22 @@ func (m *Manager) Quota(ctx context.Context) (*cloud115.QuotaInfo, error) {
 	return c115.GetQuotaAndSign(ctx)
 }
 
-// Targets 返回可选存放位置列表（自动映射已配置的 OpenList 115 任务目录 + 兜底 /115/云下载）。
+// Targets 返回可选存放位置列表（自动映射已配置的 OpenList 115 与夸克任务目录 + 兜底目录）。
 func (m *Manager) Targets() []TargetOption {
 	cfg := m.hooks.GetConfig()
-	out := make([]TargetOption, 0, len(cfg.Tasks)+1)
+	out := make([]TargetOption, 0, len(cfg.Tasks)+2)
 	seenPath := map[string]bool{}
 	for _, t := range cfg.Tasks {
 		if !t.IsEnabled() || t.EffectiveSourceType() != config.SourceOpenList {
 			continue
 		}
-		if !strings.HasPrefix(t.SourceDir, "/115") {
+		cloud := ""
+		switch {
+		case strings.HasPrefix(t.SourceDir, "/115"):
+			cloud = "115"
+		case strings.HasPrefix(strings.ToLower(t.SourceDir), "/quark"):
+			cloud = "quark"
+		default:
 			continue
 		}
 		seenPath[t.SourceDir] = true
@@ -181,18 +189,27 @@ func (m *Manager) Targets() []TargetOption {
 			TaskID:     t.ID,
 			Label:      fmt.Sprintf("%s (%s)", t.Name, t.SourceDir),
 			SourcePath: t.SourceDir,
+			Cloud:      cloud,
+		})
+	}
+	if !seenPath["/quark/RealityTV"] {
+		out = append(out, TargetOption{
+			Label:      "夸克 RealityTV (/quark/RealityTV · 302 4K 综艺)",
+			SourcePath: "/quark/RealityTV",
+			Cloud:      "quark",
 		})
 	}
 	if !seenPath["/115/云下载"] {
 		out = append(out, TargetOption{
 			Label:      "115 云下载 (/115/云下载 · 仅存网盘不扫库)",
 			SourcePath: "/115/云下载",
+			Cloud:      "115",
 		})
 	}
 	return out
 }
 
-// Submit 提交选中的 115 分享链接（0 秒秒存）或磁力/电驴链接（115 离线下载）到用户指定目录。
+// Submit 提交选中的 115 分享/磁力/电驴链接，或夸克分享链接（0 秒秒存）到用户指定目录。
 func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*WishItem, error) {
 	rawURL := strings.TrimSpace(req.URL)
 	if rawURL == "" {
@@ -201,6 +218,8 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*WishItem, err
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
 	if kind == "" {
 		switch {
+		case quark.IsShareLink(rawURL):
+			kind = "quark"
 		case cloud115.IsShareLink(rawURL):
 			kind = "115"
 		case strings.HasPrefix(strings.ToLower(rawURL), "ed2k://"):
@@ -209,39 +228,35 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*WishItem, err
 			kind = "magnet"
 		}
 	}
-	if kind != "115" && kind != "magnet" && kind != "ed2k" {
-		return nil, fmt.Errorf("不支持的资源链接类型 %q（仅支持 115 分享链 / magnet / ed2k）", kind)
+	if kind != "115" && kind != "quark" && kind != "magnet" && kind != "ed2k" {
+		return nil, fmt.Errorf("不支持的资源链接类型 %q（仅支持 115 / 夸克分享链 / magnet / ed2k）", kind)
 	}
 
 	targetPath := strings.TrimSpace(req.TargetPath)
 	if targetPath == "" {
-		targetPath = "/115/Movie"
+		if kind == "quark" {
+			targetPath = "/quark/RealityTV"
+		} else {
+			targetPath = "/115/Movie"
+		}
+	}
+	if kind == "quark" && !strings.HasPrefix(strings.ToLower(targetPath), "/quark") {
+		targetPath = "/quark/RealityTV"
 	}
 	targetTaskID := strings.TrimSpace(req.TargetTaskID)
 	targetLabel := strings.TrimSpace(req.TargetLabel)
-	if targetTaskID == "" {
-		// 按路径自动反查关联的 strm-gen 任务，确保下完后能触发对应的增量扫描
+	if targetTaskID == "" || (kind == "quark" && !strings.Contains(strings.ToLower(targetLabel), "quark") && !strings.Contains(strings.ToLower(targetLabel), "reality")) {
+		targetTaskID = ""
 		for _, t := range m.hooks.GetConfig().Tasks {
-			if t.IsEnabled() && t.EffectiveSourceType() == config.SourceOpenList && t.SourceDir == targetPath {
+			if t.IsEnabled() && t.EffectiveSourceType() == config.SourceOpenList && strings.EqualFold(t.SourceDir, targetPath) {
 				targetTaskID = t.ID
-				if targetLabel == "" {
-					targetLabel = t.Name
-				}
+				targetLabel = t.Name
 				break
 			}
 		}
 	}
 	if targetLabel == "" {
 		targetLabel = targetPath
-	}
-
-	c115, mountRoot, err := m.Resolve115Client(ctx)
-	if err != nil {
-		return nil, err
-	}
-	targetCID, err := cloud115.ResolveFolderCID(ctx, m.hooks.GetAlistClient(), mountRoot, targetPath)
-	if err != nil {
-		return nil, fmt.Errorf("解析 115 目标目录 %s 失败: %w", targetPath, err)
 	}
 
 	title := strings.TrimSpace(req.Title)
@@ -271,6 +286,40 @@ func (m *Manager) Submit(ctx context.Context, req SubmitRequest) (*WishItem, err
 		TargetLabel:  targetLabel,
 		CreatedAt:    now,
 		UpdatedAt:    now,
+	}
+
+	if kind == "quark" {
+		cfg := m.hooks.GetConfig()
+		ck := strings.TrimSpace(cfg.Wishlist.QuarkCookie)
+		if ck == "" {
+			return nil, fmt.Errorf("尚未配置夸克网页 Cookie，无法自动秒存；请先到「数据源连接 → 夸克网盘」填入 Cookie，或点「复制」去夸克 App 手动保存到 /RealityTV")
+		}
+		qc, err := quark.New(ck, cfg.Alist.UserAgent)
+		if err != nil {
+			return nil, err
+		}
+		saveRes, err := qc.SaveShareLink(ctx, rawURL, item.Password, targetPath)
+		if err != nil {
+			return nil, err
+		}
+		if saveRes.Title != "" && item.Title == rawURL {
+			item.Title = saveRes.Title
+		}
+		item.Status = StatusScanning
+		item.Progress = 100
+		item.Message = fmt.Sprintf("已 0 秒秒存 %d 项到夸克 %s，正在刷新 Alist 302 并触发增量入库…", saveRes.ItemCount, targetPath)
+		m.upsert(item)
+		go m.runPostDownloadPipeline(item.ID)
+		return m.copyItem(item), nil
+	}
+
+	c115, mountRoot, err := m.Resolve115Client(ctx)
+	if err != nil {
+		return nil, err
+	}
+	targetCID, err := cloud115.ResolveFolderCID(ctx, m.hooks.GetAlistClient(), mountRoot, targetPath)
+	if err != nil {
+		return nil, fmt.Errorf("解析 115 目标目录 %s 失败: %w", targetPath, err)
 	}
 
 	if kind == "115" {
@@ -486,6 +535,9 @@ func (m *Manager) runPostDownloadPipeline(wishID string) {
 
 	if ol := m.hooks.GetAlistClient(); ol != nil && item.TargetPath != "" {
 		rCtx, rCancel := context.WithTimeout(m.ctx, 20*time.Second)
+		if strings.HasPrefix(strings.ToLower(item.TargetPath), "/quark/") {
+			_, _ = ol.List(rCtx, "/quark", true)
+		}
 		_, _ = ol.List(rCtx, item.TargetPath, true)
 		rCancel()
 	}

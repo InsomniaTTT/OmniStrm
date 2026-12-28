@@ -206,7 +206,7 @@
               <option value="anime">动漫 / 番剧</option>
             </select>
             <button type="submit" class="btn primary" id="btn-wish-search">搜索资源</button>
-            <button type="button" class="btn ghost" id="btn-wish-paste">直贴磁力 / 115链</button>
+            <button type="button" class="btn ghost" id="btn-wish-paste">直贴磁力 / 115 / 夸克链</button>
           </form>
 
           <div class="wish-target-bar">
@@ -222,6 +222,7 @@
               <div class="filter-pills" id="wish-source-filters">
                 <button type="button" class="pill active" data-wsrc="all">全部</button>
                 <button type="button" class="pill" data-wsrc="pan115">115 秒存</button>
+                <button type="button" class="pill" data-wsrc="quark">夸克 4K 秒存</button>
                 <button type="button" class="pill" data-wsrc="cn_magnet">中文磁力</button>
                 <button type="button" class="pill" data-wsrc="tpb">海盗湾</button>
                 <button type="button" class="pill" data-wsrc="eztv">EZTV 美剧</button>
@@ -398,6 +399,30 @@
               <label for="sub-wait-ms">远程 60KB 特征码抽样间隔（毫秒）</label>
               <input id="sub-wait-ms" type="number" min="200" max="60000" placeholder="1500">
               <span class="hint">默认 1500ms 串行限速保护 115 直链，避免批量补全旧片时触发网盘风控</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-head">
+            <div>
+              <h3><span class="dot dot-openlist"></span>夸克网盘（QuarkTV 302 真直链 + 4K 综艺秒存）</h3>
+              <p class="muted">通过 Alist <code>QuarkTV</code> 驱动实现真 302 直链（不经路由器流量）；失效时直接在此一键重新扫码即可恢复</p>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap">
+              <button type="button" class="btn ghost sm" id="btn-quark-check">检查状态</button>
+              <button type="button" class="btn primary sm" id="btn-quark-qr-open">📱 扫码登录 / 刷新 302</button>
+            </div>
+          </div>
+          <div id="quark-status-line" class="inline-result hidden"></div>
+          <div class="form-grid" style="margin-top:12px">
+            <div class="field full">
+              <label for="wish-quark-cookie">夸克网页 Cookie（可选，用于许愿中心一键 0 秒秒存 <code>pan.quark.cn/s/...</code>）</label>
+              <div class="input-with-action">
+                <input id="wish-quark-cookie" type="password" placeholder="电脑登录 pan.quark.cn → F12 → Network → 复制 drive-pc.quark.cn 请求头 Cookie" autocomplete="off">
+                <button type="button" class="toggle-vis" data-target="wish-quark-cookie">显示</button>
+              </div>
+              <span class="hint">仅用于「许愿中心」自动转存到 <code>/quark/RealityTV</code>；播放始终走上方 QuarkTV 302 真直链，不填 Cookie 也可手动在夸克 App 保存后自动扫库</span>
             </div>
           </div>
         </div>
@@ -927,14 +952,14 @@
         <h3>直贴磁力链 / 115 分享链</h3>
         <button type="button" class="icon-btn" id="btn-paste-close" aria-label="关闭">✕</button>
       </div>
-      <p class="muted" style="font-size:13px">粘贴来自 SkrBT 或任意频道的 <code>magnet:?</code>、<code>ed2k://</code> 或 <code>115.com/s/...</code> 链接，自动完成 115 落盘、增量 STRM、补中文字幕与 Emby 刷新。</p>
+      <p class="muted" style="font-size:13px">粘贴 <code>magnet:?</code>、<code>ed2k://</code>、<code>115.com/s/...</code> 或 <code>pan.quark.cn/s/...</code> 链接，自动完成 0 秒秒存/离线、增量 STRM、补中文字幕与 Emby 刷新。</p>
       <div class="form-grid" style="margin-top:12px">
         <div class="field full">
           <label for="paste-url">资源链接 *</label>
-          <input id="paste-url" placeholder="magnet:?xt=urn:btih:... 或 https://115.com/s/...">
+          <input id="paste-url" placeholder="magnet:?xt=urn:btih:... / 115.com/s/... / pan.quark.cn/s/...">
         </div>
         <div class="field">
-          <label for="paste-pwd">115 提取码（4 位，可选）</label>
+          <label for="paste-pwd">提取码（4 位，可选）</label>
           <input id="paste-pwd" placeholder="若链接已带 ?password= 可留空">
         </div>
         <div class="field">
@@ -981,6 +1006,28 @@
         <div style="display:flex;gap:8px">
           <button type="button" class="btn primary" id="btn-tvbox-preview-add">确认加入 reality TV</button>
           <button type="button" class="btn ghost" id="btn-tvbox-preview-cancel">关闭</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 夸克网盘 QuarkTV 302 扫码登录弹窗 -->
+  <div class="modal-mask" id="quark-qr-mask">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3>夸克网盘 QuarkTV（302）扫码登录</h3>
+        <button type="button" class="icon-btn" id="btn-quark-qr-close" aria-label="关闭">✕</button>
+      </div>
+      <p class="muted" style="font-size:13px">请使用手机 <strong>夸克 App</strong>（已登录 88VIP 账号）扫描下方二维码并点击确认授权；授权完成后点下方「我已扫码，确认激活」即可恢复 302 真直链。</p>
+      <div id="quark-qr-status" class="tvbox-preview-status" style="margin-top:10px">正在向 Alist 申请最新登录二维码…</div>
+      <div class="quark-qr-box">
+        <img id="quark-qr-img" class="quark-qr-img hidden" alt="夸克TV登录二维码">
+      </div>
+      <div class="actions" style="justify-content:space-between;flex-wrap:wrap">
+        <button type="button" class="btn ghost sm" id="btn-quark-qr-refresh">刷新二维码</button>
+        <div style="display:flex;gap:8px">
+          <button type="button" class="btn primary" id="btn-quark-qr-confirm">✅ 我已扫码，确认激活</button>
+          <button type="button" class="btn ghost" id="btn-quark-qr-cancel">关闭</button>
         </div>
       </div>
     </div>
