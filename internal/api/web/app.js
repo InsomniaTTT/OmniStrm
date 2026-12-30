@@ -183,8 +183,12 @@
   }
 
   function showMainShell(status) {
+    if (document.activeElement && typeof document.activeElement.blur === 'function') {
+      document.activeElement.blur();
+    }
     $('auth-screen').classList.add('hidden');
     $('app-shell').classList.remove('hidden');
+    window.scrollTo(0, 0);
 
     const authed = !!status.enabled;
     $('account-username').textContent = authed ? `管理员 · ${status.username || 'admin'}` : '免认证模式（内网）';

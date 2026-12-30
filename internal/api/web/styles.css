@@ -1938,6 +1938,15 @@ code {
 }
 
 @media (max-width: 820px) {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  /* 防止 iOS Safari 点击字号 < 16px 的登录/搜索输入框时自动放大页面并导致登录后永久裁切 */
+  input, select, textarea,
+  .field input, .field select, .field textarea,
+  .hero-search input, .hero-cat-select, .search-box input, .item-target-select {
+    font-size: 16px !important;
+  }
   .nav-list {
     border-top: 2px solid var(--border);
   }
