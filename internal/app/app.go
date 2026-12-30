@@ -22,9 +22,11 @@ import (
 	"strm-gen/internal/alist"
 	"strm-gen/internal/config"
 	"strm-gen/internal/emby"
+	"strm-gen/internal/notify"
 	"strm-gen/internal/source"
 	"strm-gen/internal/strm"
 	"strm-gen/internal/tvbox"
+	"strm-gen/internal/tvtracker"
 	"strm-gen/internal/wishlist"
 )
 
@@ -65,11 +67,15 @@ type App struct {
 	runner         *strm.Runner
 	wishlistMgr    *wishlist.Manager
 	tvboxMgr       *tvbox.Manager
+	daily4k        *notify.Daily4KRunner
+	tvTracker      *tvtracker.Manager
 
 	updateMu sync.Mutex // 串行化配置更新（落盘 + 热加载），防止并发 PUT 导致磁盘与内存配置不一致
 
-	sched   *cron.Cron
-	entries map[string]cron.EntryID
+	sched            *cron.Cron
+	entries          map[string]cron.EntryID
+	daily4kEntryID   cron.EntryID
+	tvTrackerEntryID cron.EntryID
 
 	baselines    *baselineStore    // only_new 任务的持久化基线
 	dirSnapshots *dirSnapshotStore // dir_diff 任务的持久化目录修改时间快照
@@ -111,6 +117,9 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 	a.applyConfig(cfg)
 	a.wishlistMgr = wishlist.NewManager(filepath.Join(filepath.Dir(cfgPath), "wishes.json"), a, log)
 	a.tvboxMgr = tvbox.NewManager(filepath.Join(filepath.Dir(cfgPath), "tvbox_shows.json"), a, log)
+	a.daily4k = notify.NewDaily4KRunner(filepath.Join(filepath.Dir(cfgPath), "daily4k_notified.json"), a, log)
+	a.tvTracker = tvtracker.NewManager(filepath.Join(filepath.Dir(cfgPath), "tv_tracker.json"), a, log)
+	a.registerSystemCronJobs()
 	a.sched.Start()
 	return a, nil
 }
@@ -144,6 +153,7 @@ func (a *App) applyConfig(cfg *config.Config) {
 		a.entries[t.ID] = entryID
 		a.log.Info("注册定时任务", "task", t.ID, "source_type", t.EffectiveSourceType(), "cron", t.Cron)
 	}
+	a.registerSystemCronJobsLocked()
 
 	keepBaseline := make(map[string]bool)
 	keepDirSnap := make(map[string]bool)
@@ -436,6 +446,10 @@ func cloneAuthConfig(a config.AuthConfig) config.AuthConfig {
 func (a *App) cloneConfigLocked() config.Config {
 	cp := *a.cfg
 	cp.Server.Auth = cloneAuthConfig(a.cfg.Server.Auth)
+	cp.Notify.NotifyOnIngest = copyBoolPtr(a.cfg.Notify.NotifyOnIngest)
+	cp.Notify.Daily4K.Enable = copyBoolPtr(a.cfg.Notify.Daily4K.Enable)
+	cp.Notify.Daily4K.HideLocal = copyBoolPtr(a.cfg.Notify.Daily4K.HideLocal)
+	cp.TVTracker.Enable = copyBoolPtr(a.cfg.TVTracker.Enable)
 	if len(a.cfg.TVBox.AutoSync.Categories) > 0 {
 		cp.TVBox.AutoSync.Categories = append([]string(nil), a.cfg.TVBox.AutoSync.Categories...)
 	}
@@ -1157,6 +1171,180 @@ func (a *App) Wishlist() *wishlist.Manager {
 // TVBox 返回内置 reality TV 采集与去广告代理管理器。
 func (a *App) TVBox() *tvbox.Manager {
 	return a.tvboxMgr
+}
+
+// Daily4K 返回每日 4K 新片早报管理器。
+func (a *App) Daily4K() *notify.Daily4KRunner {
+	return a.daily4k
+}
+
+// TVTracker 返回高清美剧（TV Series）追更管理器。
+func (a *App) TVTracker() *tvtracker.Manager {
+	return a.tvTracker
+}
+
+// Daily4KNextRun 返回每日 4K 新片早报的下一次定时触发时间。
+func (a *App) Daily4KNextRun() *time.Time {
+	a.mu.RLock()
+	id := a.daily4kEntryID
+	a.mu.RUnlock()
+	if id == 0 {
+		return nil
+	}
+	n := a.sched.Entry(id).Next
+	if n.IsZero() {
+		return nil
+	}
+	return &n
+}
+
+// TVTrackerNextRun 返回美剧 4K 追更的下一次定时巡检时间。
+func (a *App) TVTrackerNextRun() *time.Time {
+	a.mu.RLock()
+	id := a.tvTrackerEntryID
+	a.mu.RUnlock()
+	if id == 0 {
+		return nil
+	}
+	n := a.sched.Entry(id).Next
+	if n.IsZero() {
+		return nil
+	}
+	return &n
+}
+
+func (a *App) registerSystemCronJobs() {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.registerSystemCronJobsLocked()
+}
+
+func (a *App) registerSystemCronJobsLocked() {
+	if a.daily4kEntryID != 0 {
+		a.sched.Remove(a.daily4kEntryID)
+		a.daily4kEntryID = 0
+	}
+	if a.tvTrackerEntryID != 0 {
+		a.sched.Remove(a.tvTrackerEntryID)
+		a.tvTrackerEntryID = 0
+	}
+	if a.cfg == nil {
+		return
+	}
+
+	// 1. 每日 4K 新片早报定时任务（默认 09:00）
+	if a.daily4k != nil && a.cfg.Notify.Daily4K.EffectiveEnable() && notify.HasAnyChannel(a.cfg.Notify) {
+		expr, err := notify.ParseDailyCron(a.cfg.Notify.Daily4K.EffectiveTime())
+		if err != nil {
+			a.log.Error("每日 4K 早报时间配置非法", "time", a.cfg.Notify.Daily4K.Time, "err", err)
+		} else if id, err := a.sched.AddFunc(expr, func() {
+			ctx, cancel := context.WithTimeout(a.ctx, 90*time.Second)
+			defer cancel()
+			if _, err := a.daily4k.Run(ctx, false, false); err != nil {
+				a.log.Warn("每日 4K 早报执行失败", "err", err)
+			}
+		}); err == nil {
+			a.daily4kEntryID = id
+			a.log.Info("注册每日 4K 新片早报任务", "time", a.cfg.Notify.Daily4K.EffectiveTime(), "cron", expr)
+		}
+	}
+
+	// 2. 高清美剧（TV Series）定时巡检追更任务（默认每 3 小时）
+	if a.tvTracker != nil && a.cfg.TVTracker.EffectiveEnable() {
+		hrs := a.cfg.TVTracker.EffectiveIntervalHours()
+		expr := fmt.Sprintf("0 15 */%d * * *", hrs)
+		if hrs == 1 {
+			expr = "0 15 * * * *"
+		} else if hrs >= 24 {
+			expr = "0 15 0 * * *"
+		}
+		if id, err := a.sched.AddFunc(expr, func() {
+			ctx, cancel := context.WithTimeout(a.ctx, 3*time.Minute)
+			defer cancel()
+			if _, err := a.tvTracker.CheckAll(ctx, ""); err != nil {
+				a.log.Warn("美剧定时巡检失败", "err", err)
+			}
+		}); err == nil {
+			a.tvTrackerEntryID = id
+			a.log.Info("注册美剧 4K 定时追更任务", "interval_hours", hrs, "cron", expr)
+		}
+	}
+}
+
+// Recent4K 实现 notify.Daily4KHooks 接口。
+func (a *App) Recent4K(ctx context.Context, days int, forceRefresh bool) *wishlist.Recent4KResponse {
+	return a.wishlistMgr.Recent4K(ctx, days, forceRefresh)
+}
+
+// SubmitWish 实现 tvtracker.Hooks 接口。
+func (a *App) SubmitWish(ctx context.Context, req wishlist.SubmitRequest) (*wishlist.WishItem, error) {
+	return a.wishlistMgr.Submit(ctx, req)
+}
+
+// isPrivateIngestTarget 判断目标存放目录或任务是否属于私密目录（如 Xxx / xxxx），命中时静默跳过入库播报。
+func isPrivateIngestTarget(item wishlist.WishItem) bool {
+	hay := strings.ToLower(item.TargetTaskID + " " + item.TargetPath + " " + item.TargetLabel)
+	return strings.Contains(hay, "xxx")
+}
+
+// OnIngestDone 实现 wishlist.Hooks 接口：手动或自动入库并刷新 Emby 完成后，向微信（Server酱 / 微信群）推送影库上新播报。
+func (a *App) OnIngestDone(ctx context.Context, item wishlist.WishItem) {
+	if isPrivateIngestTarget(item) {
+		a.log.Info("跳过私密目录的入库推送", "task", item.TargetTaskID, "path", item.TargetPath)
+		return
+	}
+	cfg := a.Config().Notify
+	if !cfg.EffectiveNotifyOnIngest() || !notify.HasAudienceChannel(cfg) {
+		return
+	}
+	// 提取友好片名（优先保留 · 前的规范片名，避免满屏磁力技术后缀）
+	displayTitle := strings.TrimSpace(item.Title)
+	if idx := strings.Index(displayTitle, " · "); idx > 0 {
+		displayTitle = strings.TrimSpace(displayTitle[:idx])
+	}
+	if displayTitle == "" {
+		displayTitle = item.Title
+	}
+	cat := strings.TrimSpace(item.TargetLabel)
+	if idx := strings.Index(cat, " (/"); idx > 0 {
+		cat = strings.TrimSpace(cat[:idx])
+	}
+	if cat == "" {
+		cat = item.TargetPath
+	}
+
+	isTV := strings.Contains(strings.ToLower(item.TargetPath+" "+item.TargetLabel), "tv") ||
+		strings.Contains(item.TargetLabel, "剧") ||
+		strings.Contains(strings.ToLower(item.TargetPath), "reality")
+	prefix := "🎬 影库上新可看："
+	if isTV {
+		prefix = "📺 剧集更新可看："
+	}
+	title := prefix + displayTitle
+
+	var mdLines []string
+	mdLines = append(mdLines, fmt.Sprintf("- **片名**：%s", displayTitle))
+	if cat != "" {
+		mdLines = append(mdLines, fmt.Sprintf("- **分类**：%s", cat))
+	}
+	if item.SizeText != "" {
+		mdLines = append(mdLines, fmt.Sprintf("- **体积**：%s", item.SizeText))
+	}
+	mdLines = append(mdLines, "- **状态**：已入库 Emby 并自动匹配中文字幕，打开 Infuse / 网易爆米花 / Emby 即可观看！")
+
+	res := notify.Send(ctx, nil, cfg, notify.Message{
+		Title:    title,
+		Body:     fmt.Sprintf("%s（%s）已入库 Emby，打开 Infuse / 爆米花即可观看。", displayTitle, cat),
+		Markdown: strings.Join(mdLines, "\n"),
+		URL:      cfg.PublicURL,
+		Group:    "strm-gen-ready",
+		Scope:    notify.ScopeAudience,
+	})
+	if errStr := notify.FormatErrors(res); errStr != "" {
+		a.log.Warn("入库完成微信播报存在失败渠道", "title", displayTitle, "err", errStr)
+	} else {
+		a.log.Info("已发送入库完成微信播报", "title", displayTitle, "channels", len(res))
+	}
 }
 
 // GetConfig 实现 wishlist.Hooks 接口。

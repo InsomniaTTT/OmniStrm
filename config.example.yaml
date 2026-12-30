@@ -21,13 +21,14 @@ subtitle:
 
 # 可选 Emby/Jellyfin 联动配置（许愿下载完成后自动触发媒体库刷新）
 emby:
-  url: ""                  # 例如 http://192.168.2.1:18096
+  url: ""                  # 例如 http://192.168.1.10:8096
   api_key: ""              # Emby 后台 API 密钥
 
-# 可选许愿中心配置（默认内置海盗湾 IPv4 + EZTV + 蜜柑动漫 RSS；配置 PanSou 可聚合中文磁力与 115 分享秒存）
+# 可选许愿中心配置（默认内置海盗湾 IPv4 + EZTV + 蜜柑动漫 RSS；配置 PanSou 可聚合中文磁力与 115/夸克 分享秒存）
 wishlist:
-  pansou_url: ""           # 例如 http://192.168.2.1:8888
+  pansou_url: ""           # 例如 http://192.168.1.10:8888
   cookie_115: ""           # 留空自动复用 Alist 的 115 Cloud 登录态
+  quark_cookie: ""         # 可选：夸克网页 Cookie（支持在 WebUI 扫码自动获取并每 12 小时保活）
   torznab_url: ""          # 可选 Prowlarr/Jackett Torznab 聚合 API URL
   torznab_key: ""          # 可选 Torznab API Key
 
@@ -35,12 +36,40 @@ wishlist:
 tvbox:
   target_dir: "/data/strm/reality TV"
   proxy_mode: "proxy"      # proxy（内置去广告代理）| direct（原始直链）
-  proxy_base_url: "http://192.168.2.1:15000"
+  proxy_base_url: "http://192.168.1.10:8080"
   auto_sync:
     enable: true
     categories: ["综艺", "真人秀"]
     limit: 30
     recent_hours: 168
+
+# 可选两段式分流推送与每日 4K 新片早报
+notify:
+  public_url: "https://omnistrm.example.com"  # 控制台访问地址（通知点击直达）
+  bark_url: ""                                # Bark 推送地址或 Device Key（支持换行/逗号填多个，接收发现提醒）
+  notify_on_ingest: true                      # 确认入库 Emby 完成后自动向微信推送上新播报（自动跳过私密目录）
+  serverchan_keys: ""                         # Server酱 SendKey（免实名免费，支持换行/逗号填多个发给多位微信好友）
+  wecom_webhook: ""                           # 可选：企业微信内部群机器人 Webhook
+  pushplus_token: ""                          # 可选：PushPlus Token
+  pushplus_topic: ""                          # 可选：PushPlus 群组编码
+  daily_4k:
+    enable: true
+    time: "09:00"                             # 每天定时推送时间（按容器 TZ 时区）
+    days: 30
+    year_scope: "thisyear"                    # thisyear | recent2y | all
+    min_rating: 6.0                           # 最低豆瓣评分门槛
+    hide_local: true                          # 自动排除本地媒体库已有影片
+    send_when_empty: false
+
+# 可选高清美剧（TV Series）定时追更（海盗湾 TPB + EZTV + PanSou）
+tv_tracker:
+  enable: true
+  interval_hours: 3                           # 每 3 小时巡检一次新集
+  default_mode: "notify"                      # notify（默认推送提醒，手动一键入库）| auto（自动提交 115 离线/秒存）
+  target_root_115: "/115/TVSeries"
+  local_strm_root: "/data/strm/TV_Series"
+  prefer_quality: "2160p"                     # 2160p（4K 优先，可回退 1080p）| 2160p_only | 1080p
+  min_seeders: 3
 
 tasks:
   # =========================================================================

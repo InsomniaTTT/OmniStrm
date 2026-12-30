@@ -544,7 +544,7 @@ func (m *Manager) writeShowToDisk(ctx context.Context, vod VodItem, autoFollow b
 	useDirect := strings.EqualFold(strings.TrimSpace(cfg.TVBox.ProxyMode), "direct")
 	proxyBase := strings.TrimRight(strings.TrimSpace(cfg.TVBox.ProxyBaseURL), "/")
 	if proxyBase == "" {
-		proxyBase = "http://192.168.2.1:15000"
+		proxyBase = "http://192.168.1.10:15000"
 	}
 	secret := m.EffectiveSecret()
 

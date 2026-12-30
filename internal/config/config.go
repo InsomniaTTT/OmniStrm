@@ -18,20 +18,167 @@ import (
 
 // Config 是应用的顶层配置。
 type Config struct {
-	Server   ServerConfig         `yaml:"server" json:"server"`
-	Alist    AlistConfig          `yaml:"alist" json:"alist"`
-	Subtitle SubtitleGlobalConfig `yaml:"subtitle,omitempty" json:"subtitle,omitempty"`
-	Emby     EmbyConfig           `yaml:"emby,omitempty" json:"emby,omitempty"`
-	Wishlist WishlistConfig       `yaml:"wishlist,omitempty" json:"wishlist,omitempty"`
-	TVBox    TVBoxConfig          `yaml:"tvbox,omitempty" json:"tvbox,omitempty"`
-	Tasks    []TaskConfig         `yaml:"tasks" json:"tasks"`
+	Server    ServerConfig         `yaml:"server" json:"server"`
+	Alist     AlistConfig          `yaml:"alist" json:"alist"`
+	Subtitle  SubtitleGlobalConfig `yaml:"subtitle,omitempty" json:"subtitle,omitempty"`
+	Emby      EmbyConfig           `yaml:"emby,omitempty" json:"emby,omitempty"`
+	Wishlist  WishlistConfig       `yaml:"wishlist,omitempty" json:"wishlist,omitempty"`
+	TVBox     TVBoxConfig          `yaml:"tvbox,omitempty" json:"tvbox,omitempty"`
+	Notify    NotifyConfig         `yaml:"notify,omitempty" json:"notify,omitempty"`
+	TVTracker TVTrackerConfig      `yaml:"tv_tracker,omitempty" json:"tv_tracker,omitempty"`
+	Tasks     []TaskConfig         `yaml:"tasks" json:"tasks"`
+}
+
+// NotifyConfig 描述 Bark（管理员 iPhone 发现提醒）与 Server酱 / 微信群（入库完成播报）推送及每日 4K 新片早报配置。
+type NotifyConfig struct {
+	PublicURL      string        `yaml:"public_url,omitempty" json:"public_url,omitempty"`           // strm-gen 访问地址（用于通知点击直达）
+	BarkURL        string        `yaml:"bark_url,omitempty" json:"bark_url,omitempty"`               // Bark 推送地址或 Device Key（支持换行/逗号填多个）
+	ServerChanKeys string        `yaml:"serverchan_keys,omitempty" json:"serverchan_keys,omitempty"` // Server酱 SendKey（免实名免费，支持换行/逗号填多个发给多位微信好友）
+	WeComWebhook   string        `yaml:"wecom_webhook,omitempty" json:"wecom_webhook,omitempty"`     // 企业微信群机器人 Webhook（可选）
+	PushPlusToken  string        `yaml:"pushplus_token,omitempty" json:"pushplus_token,omitempty"`   // PushPlus 推送 Token（可选）
+	PushPlusTopic  string        `yaml:"pushplus_topic,omitempty" json:"pushplus_topic,omitempty"`   // PushPlus 群组编码（可选）
+	NotifyOnIngest *bool         `yaml:"notify_on_ingest,omitempty" json:"notify_on_ingest,omitempty"` // 手动/自动入库刷新 Emby 后是否自动推送 Server酱/微信，默认 true
+	Daily4K        Daily4KConfig `yaml:"daily_4k,omitempty" json:"daily_4k,omitempty"`               // 每日 4K 新片早报定时配置
+}
+
+// EffectiveNotifyOnIngest 返回入库完成自动微信播报是否启用（默认 true）。
+func (n NotifyConfig) EffectiveNotifyOnIngest() bool {
+	if n.NotifyOnIngest == nil {
+		return true
+	}
+	return *n.NotifyOnIngest
+}
+
+// Daily4KConfig 描述每天定时检查 4K 新片并推送的筛选策略。
+type Daily4KConfig struct {
+	Enable        *bool   `yaml:"enable,omitempty" json:"enable,omitempty"`                   // 是否启用每日早报，默认 true
+	Time          string  `yaml:"time,omitempty" json:"time,omitempty"`                       // 每天几点推送（HH:MM），默认 "09:00"
+	Days          int     `yaml:"days,omitempty" json:"days,omitempty"`                       // 上架时间范围（天），默认 30
+	YearScope     string  `yaml:"year_scope,omitempty" json:"year_scope,omitempty"`           // 上映年份范围：thisyear（默认）| recent2y | all
+	MinRating     float64 `yaml:"min_rating,omitempty" json:"min_rating,omitempty"`           // 最低豆瓣评分，默认 6.0
+	HideLocal     *bool   `yaml:"hide_local,omitempty" json:"hide_local,omitempty"`           // 排除本地媒体库已有影片，默认 true
+	SendWhenEmpty bool    `yaml:"send_when_empty,omitempty" json:"send_when_empty,omitempty"` // 当天无新增影片时是否也发送简报
+}
+
+// EffectiveEnable 返回每日 4K 早报是否启用（默认 true）。
+func (d Daily4KConfig) EffectiveEnable() bool {
+	if d.Enable == nil {
+		return true
+	}
+	return *d.Enable
+}
+
+// EffectiveTime 返回规范化后的每日推送时间 "HH:MM"（默认 "09:00"）。
+func (d Daily4KConfig) EffectiveTime() string {
+	s := strings.TrimSpace(d.Time)
+	if s == "" {
+		return "09:00"
+	}
+	return s
+}
+
+// EffectiveDays 返回上架时间天数（默认 30）。
+func (d Daily4KConfig) EffectiveDays() int {
+	if d.Days <= 0 {
+		return 30
+	}
+	if d.Days > 60 {
+		return 60
+	}
+	return d.Days
+}
+
+// EffectiveYearScope 返回上映年份筛选范围（默认 "thisyear"）。
+func (d Daily4KConfig) EffectiveYearScope() string {
+	switch strings.ToLower(strings.TrimSpace(d.YearScope)) {
+	case "recent2y", "all", "thisyear":
+		return strings.ToLower(strings.TrimSpace(d.YearScope))
+	default:
+		return "thisyear"
+	}
+}
+
+// EffectiveMinRating 返回最低豆瓣评分门槛（默认 6.0；<0 视为 0）。
+func (d Daily4KConfig) EffectiveMinRating() float64 {
+	if d.MinRating == 0 {
+		return 6.0
+	}
+	if d.MinRating < 0 {
+		return 0
+	}
+	return d.MinRating
+}
+
+// EffectiveHideLocal 返回是否隐藏本地已有影片（默认 true）。
+func (d Daily4KConfig) EffectiveHideLocal() bool {
+	if d.HideLocal == nil {
+		return true
+	}
+	return *d.HideLocal
+}
+
+// TVTrackerConfig 描述高清美剧（TV Series）定时追更配置（海盗湾 TPB + EZTV + PanSou）。
+type TVTrackerConfig struct {
+	Enable        *bool  `yaml:"enable,omitempty" json:"enable,omitempty"`                   // 是否启用定时追更，默认 true
+	IntervalHours int    `yaml:"interval_hours,omitempty" json:"interval_hours,omitempty"`   // 巡检间隔小时数（1~24），默认 3
+	DefaultMode   string `yaml:"default_mode,omitempty" json:"default_mode,omitempty"`       // 默认处理策略：notify（仅推送提醒，手动一键入库，默认）| auto（自动提交 115 离线/秒存）
+	TargetTaskID  string `yaml:"target_task_id,omitempty" json:"target_task_id,omitempty"`   // 关联的剧集扫库任务 ID（留空自动匹配 TVSeries）
+	TargetRoot115 string `yaml:"target_root_115,omitempty" json:"target_root_115,omitempty"` // 115 剧集根目录（默认 /115/TVSeries）
+	LocalStrmRoot string `yaml:"local_strm_root,omitempty" json:"local_strm_root,omitempty"` // 本地 STRM 剧集目录（默认 /data/strm/TV_Series）
+	PreferQuality string `yaml:"prefer_quality,omitempty" json:"prefer_quality,omitempty"`   // 画质偏好：2160p（4K优先，可回退1080p，默认）| 2160p_only（仅4K）| 1080p
+	MinSeeders    int    `yaml:"min_seeders,omitempty" json:"min_seeders,omitempty"`         // 磁力最低做种数，默认 3
+}
+
+// EffectiveEnable 返回美剧定时追更是否启用（默认 true）。
+func (t TVTrackerConfig) EffectiveEnable() bool {
+	if t.Enable == nil {
+		return true
+	}
+	return *t.Enable
+}
+
+// EffectiveIntervalHours 返回巡检间隔小时数（默认 3）。
+func (t TVTrackerConfig) EffectiveIntervalHours() int {
+	if t.IntervalHours <= 0 {
+		return 3
+	}
+	if t.IntervalHours > 24 {
+		return 24
+	}
+	return t.IntervalHours
+}
+
+// EffectiveDefaultMode 返回默认追更动作模式（默认 "notify"）。
+func (t TVTrackerConfig) EffectiveDefaultMode() string {
+	if strings.EqualFold(strings.TrimSpace(t.DefaultMode), "auto") {
+		return "auto"
+	}
+	return "notify"
+}
+
+// EffectivePreferQuality 返回默认画质策略（默认 "2160p"）。
+func (t TVTrackerConfig) EffectivePreferQuality() string {
+	switch strings.ToLower(strings.TrimSpace(t.PreferQuality)) {
+	case "2160p_only", "1080p", "2160p":
+		return strings.ToLower(strings.TrimSpace(t.PreferQuality))
+	default:
+		return "2160p"
+	}
+}
+
+// EffectiveMinSeeders 返回最低做种数（默认 3）。
+func (t TVTrackerConfig) EffectiveMinSeeders() int {
+	if t.MinSeeders <= 0 {
+		return 3
+	}
+	return t.MinSeeders
 }
 
 // TVBoxConfig 描述内置于 strm-gen 的 TVBox 苹果 CMS 采集源、M3U8 去广告代理与 reality TV 追更配置。
 type TVBoxConfig struct {
 	TargetDir    string           `yaml:"target_dir,omitempty" json:"target_dir,omitempty"`         // 输出目录，默认 /data/strm/reality TV
 	ProxyMode    string           `yaml:"proxy_mode,omitempty" json:"proxy_mode,omitempty"`         // "proxy"（默认：内置 M3U8 去广告代理）| "direct"（原始直链）
-	ProxyBaseURL string           `yaml:"proxy_base_url,omitempty" json:"proxy_base_url,omitempty"` // 写入 .strm 的代理基址，如 http://192.168.2.1:15000
+	ProxyBaseURL string           `yaml:"proxy_base_url,omitempty" json:"proxy_base_url,omitempty"` // 写入 .strm 的代理基址，如 http://192.168.1.10:15000
 	ProxySecret  string           `yaml:"proxy_secret,omitempty" json:"proxy_secret,omitempty"`     // 可选 HMAC 签名密钥（留空自动派生）
 	AutoSync     TVBoxAutoSyncCfg `yaml:"auto_sync,omitempty" json:"auto_sync,omitempty"`           // 定时自动同步最新综艺/热播剧（只增不删）
 	Sites        []TVBoxSite      `yaml:"sites,omitempty" json:"sites,omitempty"`                   // 苹果 CMS JSON 采集源列表
@@ -55,13 +202,13 @@ type TVBoxSite struct {
 
 // EmbyConfig 描述 Emby/Jellyfin 媒体服务器联动配置（用于许愿入库后自动触发媒体库刷新）。
 type EmbyConfig struct {
-	URL    string `yaml:"url,omitempty" json:"url,omitempty"`         // Emby 地址，如 http://192.168.2.1:18096
+	URL    string `yaml:"url,omitempty" json:"url,omitempty"`         // Emby 地址，如 http://192.168.1.10:18096
 	APIKey string `yaml:"api_key,omitempty" json:"api_key,omitempty"` // Emby API Key
 }
 
 // WishlistConfig 描述许愿中心的多源搜索与 115/夸克 离线秒存扩展配置。
 type WishlistConfig struct {
-	PanSouURL   string `yaml:"pansou_url,omitempty" json:"pansou_url,omitempty"`     // 本地 PanSou 服务地址，如 http://192.168.2.1:8888
+	PanSouURL   string `yaml:"pansou_url,omitempty" json:"pansou_url,omitempty"`     // 本地 PanSou 服务地址，如 http://192.168.1.10:8888
 	Cookie115   string `yaml:"cookie_115,omitempty" json:"cookie_115,omitempty"`     // 可选独立 115 Cookie；留空时自动复用 Alist 115 Cloud 登录态
 	QuarkCookie string `yaml:"quark_cookie,omitempty" json:"quark_cookie,omitempty"` // 可选夸克网页 Cookie，用于许愿中心 0 秒秒存 pan.quark.cn 4K 分享链
 	TorznabURL  string `yaml:"torznab_url,omitempty" json:"torznab_url,omitempty"`   // 可选 Prowlarr/Jackett Torznab 聚合搜索 URL
@@ -592,6 +739,31 @@ func (c *Config) Validate() error {
 		if err := ValidateHTTPURL(strings.TrimSpace(s.API)); err != nil {
 			return fmt.Errorf("tvbox.sites[%d].api 非法: %w", i, err)
 		}
+	}
+	if strings.TrimSpace(c.Notify.PublicURL) != "" {
+		if err := ValidateHTTPURL(NormalizeBaseURL(c.Notify.PublicURL)); err != nil {
+			return fmt.Errorf("notify.public_url 非法: %w", err)
+		}
+	}
+	if strings.TrimSpace(c.Notify.WeComWebhook) != "" {
+		if err := ValidateHTTPURL(strings.TrimSpace(c.Notify.WeComWebhook)); err != nil {
+			return fmt.Errorf("notify.wecom_webhook 非法: %w", err)
+		}
+	}
+	if t := strings.TrimSpace(c.Notify.Daily4K.Time); t != "" {
+		var hh, mm int
+		if n, err := fmt.Sscanf(t, "%d:%d", &hh, &mm); err != nil || n != 2 || hh < 0 || hh > 23 || mm < 0 || mm > 59 {
+			return fmt.Errorf("notify.daily_4k.time 格式非法 %q（应为 HH:MM，如 09:00）", t)
+		}
+	}
+	if c.TVTracker.IntervalHours < 0 || c.TVTracker.IntervalHours > 24 {
+		return fmt.Errorf("tv_tracker.interval_hours 必须在 0~24 之间")
+	}
+	if dm := strings.ToLower(strings.TrimSpace(c.TVTracker.DefaultMode)); dm != "" && dm != "notify" && dm != "auto" {
+		return fmt.Errorf("tv_tracker.default_mode 非法 %q（可选 notify / auto）", c.TVTracker.DefaultMode)
+	}
+	if pq := strings.ToLower(strings.TrimSpace(c.TVTracker.PreferQuality)); pq != "" && pq != "2160p" && pq != "2160p_only" && pq != "1080p" {
+		return fmt.Errorf("tv_tracker.prefer_quality 非法 %q（可选 2160p / 2160p_only / 1080p）", c.TVTracker.PreferQuality)
 	}
 
 	needAlist := false

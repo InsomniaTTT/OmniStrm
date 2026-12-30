@@ -3,9 +3,9 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>strm-gen · 多数据源 STRM 控制台</title>
+  <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css">
+  <link rel="stylesheet" href="/styles.css?v=5.0.0">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -13,21 +13,21 @@
     <div class="auth-card">
       <div class="auth-brand">
         <div class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M4 7V5a2 2 0 0 1 2-2h5l2 2h5a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7z"/>
-            <polygon points="10 10 16 13.5 10 17 10 10" fill="currentColor" stroke="none"/>
+          <svg viewBox="0 0 16 16" fill="currentColor" shape-rendering="crispEdges">
+            <rect x="1" y="2" width="14" height="2"/><rect x="1" y="12" width="14" height="2"/>
+            <rect x="1" y="4" width="2" height="8"/><rect x="13" y="4" width="2" height="8"/>
+            <rect x="6" y="5" width="2" height="6"/><rect x="8" y="6" width="2" height="4"/><rect x="10" y="7" width="1" height="2"/>
           </svg>
         </div>
         <div>
-          <h1 id="auth-title">strm-gen</h1>
-          <p id="auth-subtitle" class="muted">多数据源媒体 STRM 生成台</p>
+          <h1 id="auth-title">OmniStrm</h1>
+          <p id="auth-subtitle" class="muted">全能影视发现、追更与 STRM 控制台</p>
         </div>
         <button type="button" class="icon-btn theme-toggle-btn" id="btn-theme-auth" title="切换主题" aria-label="切换主题"></button>
       </div>
 
       <div id="auth-alert" class="alert hidden" role="alert"></div>
 
-      <!-- 首次初始化管理员表单 -->
       <form id="setup-form" class="auth-form hidden">
         <div class="field">
           <label for="setup-token">初始化令牌</label>
@@ -52,7 +52,6 @@
         <button type="button" class="btn ghost full-width hidden" id="btn-setup-skip">暂不开启认证（仅内网免登录）</button>
       </form>
 
-      <!-- 常规登录表单 -->
       <form id="login-form" class="auth-form hidden">
         <div class="field">
           <label for="login-username">用户名</label>
@@ -86,31 +85,27 @@
             </svg>
           </div>
           <div class="brand-text">
-            <span class="brand-name">strm-gen</span>
+            <span class="brand-name">OmniStrm</span>
             <span class="brand-ver" id="app-version">—</span>
           </div>
         </div>
 
         <nav class="nav-list" aria-label="主导航">
-          <button type="button" class="nav-item active" data-view="tasks">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
-            <span>任务管理</span>
-          </button>
-          <button type="button" class="nav-item" data-view="wish">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
-            <span>许愿中心</span>
+          <button type="button" class="nav-item active" data-view="discover">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            <span>影视发现</span>
           </button>
           <button type="button" class="nav-item" data-view="tvbox">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="20" height="15" rx="2" ry="2"/><polyline points="17 2 12 7 7 2"/></svg>
-            <span>reality TV</span>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="2" y="7" width="20" height="14" rx="2"/><polyline points="17 2 12 7 7 2"/></svg>
+            <span>追剧追更</span>
           </button>
-          <button type="button" class="nav-item" data-view="sources">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.13H21a2 2 0 0 1 0 4h-.09c-.63.11-1.14.53-1.51 1.13z"/></svg>
-            <span>数据源连接</span>
+          <button type="button" class="nav-item" data-view="tasks">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/></svg>
+            <span>扫库任务</span>
           </button>
-          <button type="button" class="nav-item" data-view="security">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
-            <span>账号与安全</span>
+          <button type="button" class="nav-item" data-view="settings">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.4 1.13H21a2 2 0 0 1 0 4h-.09c-.63.11-1.14.53-1.51 1.13z"/></svg>
+            <span>系统设置</span>
           </button>
         </nav>
 
@@ -128,54 +123,249 @@
     </header>
 
     <main class="main-content">
-      <!-- 视图 1：任务管理 -->
-      <section id="view-tasks" class="view active">
-        <div class="page-head">
+      <!-- 视图 1：影视发现（默认首页：统一搜种 + 近两周 4K 电影 + 入库队列弹窗） -->
+      <section id="view-discover" class="view active">
+        <div class="page-head compact-head">
           <div>
-            <h2>任务管理</h2>
-            <p class="muted">管理媒体扫描、STRM 生成与定时任务</p>
+            <h2>影视发现</h2>
+            <div class="health-strip" id="wish-status-pills">
+              <span class="muted">正在检查 115 / 夸克状态…</span>
+            </div>
           </div>
-          <button type="button" class="btn primary" id="btn-new-task"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>新建任务</button>
+          <div class="head-actions">
+            <button type="button" class="btn ghost sm queue-btn" id="btn-open-queue">
+              <span class="queue-dot hidden" id="queue-active-dot"></span>
+              <span>入库队列</span>
+              <span class="count-chip" id="queue-count-badge">0</span>
+            </button>
+            <button type="button" class="btn ghost sm" id="btn-wish-paste">直贴链接</button>
+          </div>
         </div>
 
-        <div class="kpi-grid" id="kpi-grid">
-          <div class="kpi-card">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h7v6H3zM14 5h7v6h-7zM3 15h7v5H3zM14 15h7v5h-7z"/></svg>
-            <span class="kpi-label">总任务数</span>
-            <strong class="kpi-value" id="kpi-total">0</strong>
-            <span class="kpi-sub" id="kpi-dist">OpenList 0 · 115 0 · NAS 0</span>
+        <!-- 统一搜索框：输入即全网搜种，留空直接逛近期 4K 电影 -->
+        <form id="wish-search-form" class="hero-search">
+          <div class="hero-search-input-wrap">
+            <svg class="hero-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+            <input id="wish-query" type="search" placeholder="搜片名、剧名或 IMDB 号（留空直接浏览近 30 天 4K 电影）…" autocomplete="off">
           </div>
-          <div class="kpi-card">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12h5l3-8 4 16 3-8h5"/></svg>
-            <span class="kpi-label">正在执行</span>
-            <strong class="kpi-value" id="kpi-running">0</strong>
-            <span class="kpi-sub">正在扫描或生成文件</span>
+          <select id="wish-cat" aria-label="品类" class="hero-cat-select">
+            <option value="all">全部</option>
+            <option value="movie">电影</option>
+            <option value="tv">剧集</option>
+            <option value="anime">动漫</option>
+          </select>
+          <button type="submit" class="btn primary" id="btn-wish-search">搜索</button>
+        </form>
+
+        <!-- 状态 A：默认直接展示近两周 4K 电影 -->
+        <div id="discover-recent-panel">
+          <div class="discover-bar">
+            <div class="filter-pills scroll-pills" id="r4k-source-filters">
+              <button type="button" class="pill active" data-r4k-src="all">全部 (0)</button>
+              <button type="button" class="pill" data-r4k-src="pan115">115 秒存 (0)</button>
+              <button type="button" class="pill" data-r4k-src="cn_magnet">中文磁力 (0)</button>
+              <button type="button" class="pill" data-r4k-src="tpb">海盗湾 (0)</button>
+            </div>
+            <div class="discover-bar-right">
+              <button type="button" class="btn ghost sm" id="btn-r4k-toggle-filters" aria-expanded="false">筛选 ▾</button>
+              <button type="button" class="btn ghost sm" id="btn-r4k-refresh" title="刷新最新资源">↻ 刷新</button>
+            </div>
           </div>
-          <div class="kpi-card">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c1.5 0 3 .4 4 1M8 11l4 4 9-10"/></svg>
-            <span class="kpi-label">已启用</span>
-            <strong class="kpi-value" id="kpi-enabled">0</strong>
-            <span class="kpi-sub" id="kpi-cron">0 个已设置定时</span>
+
+          <!-- 极简当前筛选摘要（仅 1 行，不占屏幕） -->
+          <div id="r4k-meta-bar" class="summary-line muted">正在拉取近 30 天 4K 电影与豆瓣评分…</div>
+          <div id="r4k-warnings" class="warn-line hidden"></div>
+
+          <!-- 可折叠筛选抽屉（默认收起，点「筛选 ▾」展开） -->
+          <div id="r4k-filter-drawer" class="filter-drawer hidden">
+            <div class="filter-drawer-grid">
+              <div class="field">
+                <label for="r4k-days">上架时间</label>
+                <select id="r4k-days">
+                  <option value="7">近 7 天上新</option>
+                  <option value="14">近 14 天（两周）</option>
+                  <option value="30" selected>近 30 天上新</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="r4k-year-scope">上映年份</label>
+                <select id="r4k-year-scope">
+                  <option value="thisyear" selected>仅今年新片（2026）</option>
+                  <option value="recent2y">近两年新片（2025–2026）</option>
+                  <option value="all">全部年份（含经典 4K 洗版）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="r4k-min-rating">豆瓣评分</label>
+                <select id="r4k-min-rating">
+                  <option value="0">全部评分</option>
+                  <option value="0.1">仅有豆瓣评分</option>
+                  <option value="6.5">豆瓣 ≥ 6.5 分</option>
+                  <option value="7.0">豆瓣 ≥ 7.0 分</option>
+                  <option value="7.5">豆瓣 ≥ 7.5 分</option>
+                  <option value="8.0">豆瓣 ≥ 8.0 分</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="r4k-sort">排序方式</label>
+                <select id="r4k-sort">
+                  <option value="date">发布时间（最新优先）</option>
+                  <option value="rating">豆瓣评分（高分优先）</option>
+                  <option value="score">综合推荐（画质/秒存）</option>
+                  <option value="seeders">做种热度（磁力优先）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="r4k-filter-q">结果内快筛</label>
+                <input id="r4k-filter-q" type="search" placeholder="片名 / 杜比 / HDR / 中字…">
+              </div>
+            </div>
+            <div class="filter-drawer-foot">
+              <label class="checkbox-inline" style="font-size:13px">
+                <input type="checkbox" id="r4k-hide-local" checked>
+                <span>隐藏本地媒体库已有影片</span>
+              </label>
+              <button type="button" class="btn ghost sm" id="btn-r4k-close-filters">收起</button>
+            </div>
           </div>
-          <div class="kpi-card">
-            <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10.3 4a2 2 0 0 1 3.4 0l8 14a2 2 0 0 1-1.7 3H4a2 2 0 0 1-1.7-3zM12 9v4m0 4h.01"/></svg>
-            <span class="kpi-label">最近异常</span>
-            <strong class="kpi-value" id="kpi-failed">0</strong>
-            <span class="kpi-sub">上次运行未完全成功</span>
+
+          <div id="r4k-list" class="r4k-grid">
+            <div class="logs-empty" style="grid-column:1/-1">正在加载近 30 天 4K 电影…</div>
           </div>
+        </div>
+
+        <!-- 状态 B：搜索结果视图（搜索任意片名后平滑切换，点返回即回 4K 推荐） -->
+        <div id="discover-search-panel" class="hidden">
+          <div class="search-back-bar">
+            <button type="button" class="btn ghost sm" id="btn-back-recent4k">← 返回近期 4K 推荐</button>
+            <div class="search-target-inline">
+              <a id="wish-skrbt-link" class="btn ghost sm" href="https://skrbtwo.cc/" target="_blank" rel="noopener noreferrer">SkrBT ↗</a>
+            </div>
+          </div>
+
+          <div id="wish-meta-box" class="wish-meta-box hidden"></div>
+
+          <div id="wish-results-wrap" class="hidden">
+            <div class="discover-bar">
+              <div class="filter-pills scroll-pills" id="wish-source-filters">
+                <button type="button" class="pill active" data-wsrc="all">全部</button>
+                <button type="button" class="pill" data-wsrc="pan115">115 秒存</button>
+                <button type="button" class="pill" data-wsrc="quark">夸克 4K</button>
+                <button type="button" class="pill" data-wsrc="cn_magnet">中文磁力</button>
+                <button type="button" class="pill" data-wsrc="tpb">海盗湾</button>
+                <button type="button" class="pill" data-wsrc="eztv">EZTV</button>
+                <button type="button" class="pill" data-wsrc="mikan">蜜柑</button>
+              </div>
+            </div>
+            <div id="wish-result-summary" class="summary-line muted"></div>
+            <div id="wish-results-list" class="wish-results-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 2：追剧追更（美剧 4K 追更 + 国内综艺追剧） -->
+      <section id="view-tvbox" class="view hidden">
+        <div class="page-head compact-head">
+          <div>
+            <h2>追剧追更</h2>
+            <p class="muted">美剧 4K 定时查海盗湾 / EZTV / 115 提醒或自动入库，以及国内综艺追更</p>
+          </div>
+          <div class="filter-pills scroll-pills settings-subtabs" id="tv-subtabs" style="margin-bottom:0">
+            <button type="button" class="pill active" data-tvtab="series">美剧 4K（TV Series）<span class="count-chip hidden" id="tvt-pending-chip">0</span></button>
+            <button type="button" class="pill" data-tvtab="reality">综艺追剧（reality TV）</button>
+          </div>
+        </div>
+
+        <!-- 子页 A：高清美剧 4K 追更（TV Series） -->
+        <div id="tv-pane-series">
+          <div class="discover-bar">
+            <div id="tvt-summary-line" class="summary-line muted" style="margin-bottom:0">正在加载美剧追更状态…</div>
+            <div class="discover-bar-right">
+              <button type="button" class="btn primary sm" id="btn-tvt-check-all">立即巡检</button>
+              <button type="button" class="btn ghost sm" id="btn-tvt-import-lib">从 TV Series 导入</button>
+              <button type="button" class="btn ghost sm" id="btn-tvt-open-cfg">⚙ 追剧设置</button>
+            </div>
+          </div>
+
+          <form id="tvt-add-form" class="hero-search" style="margin-top:10px">
+            <div class="hero-search-input-wrap">
+              <svg class="hero-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="tvt-add-query" type="search" placeholder="添加追更美剧：输中/英文剧名或 IMDB 号（如 Severance、Fallout、tt12637874）…" autocomplete="off">
+            </div>
+            <input id="tvt-add-season" type="number" min="0" max="50" class="hero-cat-select" style="width:118px" placeholder="季(留空自动)" aria-label="追更季号">
+            <button type="submit" class="btn primary" id="btn-tvt-add">加入追剧</button>
+          </form>
+
+          <div id="tvt-shows-list" class="wish-history-list">
+            <div class="logs-empty">暂无追更美剧，可点上方「从 TV Series 导入」或直接输入剧名加入。</div>
+          </div>
+        </div>
+
+        <!-- 子页 B：国内综艺追剧（reality TV） -->
+        <div id="tv-pane-reality" class="hidden">
+          <div class="discover-bar" style="margin-bottom:10px">
+            <span class="muted" style="font-size:12.5px">内置去广告在线源追更，只增不删</span>
+            <div class="discover-bar-right">
+              <button type="button" class="btn primary sm" id="btn-tvbox-sync">立即追更</button>
+              <button type="button" class="btn ghost sm" id="btn-open-tvbox-cfg">⚙ 源设置</button>
+            </div>
+          </div>
+
+          <form id="tvbox-search-form" class="hero-search">
+            <div class="hero-search-input-wrap">
+              <svg class="hero-search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              <input id="tvbox-query" type="search" placeholder="搜索综艺、真人秀或剧集（如：花儿与少年、歌手、奔跑吧）…" autocomplete="off">
+            </div>
+            <button type="submit" class="btn primary" id="btn-tvbox-search">搜索</button>
+          </form>
+
+          <div id="tvbox-search-warn" class="warn-line hidden"></div>
+          <div id="tvbox-results-list" class="tvbox-grid hidden"></div>
+
+          <div class="section-block">
+            <div class="section-head">
+              <h3>已追更节目 <span class="count-chip" id="tvbox-tracked-count">0</span></h3>
+              <button type="button" class="btn ghost sm" id="btn-tvbox-reload">刷新</button>
+            </div>
+            <div id="tvbox-tracked-list" class="wish-history-list">
+              <div class="logs-empty">暂无已入库节目，点击右上角「立即追更」或在上方搜索加入。</div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 视图 3：扫库任务（紧凑摘要条 + 清爽任务卡片 + 更多菜单） -->
+      <section id="view-tasks" class="view hidden">
+        <div class="page-head compact-head">
+          <div>
+            <h2>扫库任务</h2>
+            <div class="kpi-strip" id="kpi-strip">
+              <span>总任务 <strong id="kpi-total">0</strong></span>
+              <span class="sep">·</span>
+              <span>已启用 <strong id="kpi-enabled">0</strong></span>
+              <span class="sep">·</span>
+              <span>运行中 <strong id="kpi-running">0</strong></span>
+              <span class="sep">·</span>
+              <span id="kpi-failed-wrap">异常 <strong id="kpi-failed">0</strong></span>
+              <span class="sep hide-sm">·</span>
+              <span class="muted hide-sm" id="kpi-dist">OpenList 0 · 115 0 · NAS 0</span>
+              <span class="hidden" id="kpi-cron"></span>
+            </div>
+          </div>
+          <button type="button" class="btn primary sm" id="btn-new-task">+ 新建任务</button>
         </div>
 
         <div class="task-panel">
           <div class="toolbar">
-            <div class="filter-pills" id="source-filters">
+            <div class="filter-pills scroll-pills" id="source-filters">
               <button type="button" class="pill active" data-filter="all">全部</button>
               <button type="button" class="pill" data-filter="openlist">OpenList</button>
               <button type="button" class="pill" data-filter="tree_115">115 目录树</button>
               <button type="button" class="pill" data-filter="local_fs">本地 NAS</button>
             </div>
             <div class="search-box">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"/></svg>
-              <input aria-label="搜索任务" id="task-search" type="search" placeholder="搜索任务名称、ID 或目录…">
+              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0M16 16l5 5"/></svg>
+              <input aria-label="搜索任务" id="task-search" type="search" placeholder="筛选任务名称或目录…">
             </div>
           </div>
 
@@ -184,402 +374,580 @@
         </div>
       </section>
 
-      <!-- 视图 1.5：许愿中心（多源搜种 + 115 秒存/离线 + 自动入库刷新 Emby） -->
-      <section id="view-wish" class="view hidden">
-        <div class="page-head">
+      <!-- 视图 4：系统设置（合并原「数据源连接」与「账号与安全」，4 个清晰分组标签） -->
+      <section id="view-settings" class="view hidden">
+        <div class="page-head compact-head">
           <div>
-            <h2>许愿中心</h2>
-            <p class="muted">多源并发搜种（115 秒存 / 中文磁力 / 海盗湾 / EZTV / 蜜柑动漫），选片选目录后自动完成 115 落盘 → 生成 STRM → 补中文字幕 → 刷新 Emby</p>
+            <h2>系统设置</h2>
+            <p class="muted">分组管理网盘连接、搜种字幕与账号安全</p>
           </div>
-          <div class="wish-head-badges" id="wish-status-pills">
-            <span class="badge gray">正在检查 115 状态…</span>
-          </div>
+          <button type="button" class="btn primary sm" id="btn-save-global">保存配置</button>
         </div>
 
-        <div class="card">
-          <form id="wish-search-form" class="wish-search-bar">
-            <input id="wish-query" type="search" placeholder="输入中文/英文片名、剧名或 IMDB 号（如：沙丘2、三大队、黑袍纠察队、tt15239678）…" autocomplete="off">
-            <select id="wish-cat" aria-label="影视品类">
-              <option value="all">全部品类</option>
-              <option value="movie">电影</option>
-              <option value="tv">剧集</option>
-              <option value="anime">动漫 / 番剧</option>
-            </select>
-            <button type="submit" class="btn primary" id="btn-wish-search">搜索资源</button>
-            <button type="button" class="btn ghost" id="btn-wish-paste">直贴磁力 / 115 / 夸克链</button>
-          </form>
+        <div class="filter-pills scroll-pills settings-subtabs" id="settings-subtabs">
+          <button type="button" class="pill active" data-stab="media">OpenList &amp; Emby</button>
+          <button type="button" class="pill" data-stab="cloud">115 &amp; 夸克</button>
+          <button type="button" class="pill" data-stab="search">搜种 &amp; 字幕</button>
+          <button type="button" class="pill" data-stab="notify">消息推送</button>
+          <button type="button" class="pill" data-stab="security">账号与安全</button>
+        </div>
 
-          <div class="wish-target-bar">
-            <label for="wish-target">存放位置：</label>
-            <select id="wish-target"></select>
-            <a id="wish-skrbt-link" class="btn ghost sm" href="https://skrbtwo.cc/" target="_blank" rel="noopener noreferrer">去 SkrBT 网页搜 ↗</a>
-          </div>
-
-          <div id="wish-meta-box" class="wish-meta-box hidden"></div>
-
-          <div id="wish-results-wrap" class="hidden">
-            <div class="wish-results-toolbar">
-              <div class="filter-pills" id="wish-source-filters">
-                <button type="button" class="pill active" data-wsrc="all">全部</button>
-                <button type="button" class="pill" data-wsrc="pan115">115 秒存</button>
-                <button type="button" class="pill" data-wsrc="quark">夸克 4K 秒存</button>
-                <button type="button" class="pill" data-wsrc="cn_magnet">中文磁力</button>
-                <button type="button" class="pill" data-wsrc="tpb">海盗湾</button>
-                <button type="button" class="pill" data-wsrc="eztv">EZTV 美剧</button>
-                <button type="button" class="pill" data-wsrc="mikan">蜜柑动漫</button>
+        <!-- 分组 1：OpenList & Emby & 服务监听 -->
+        <div class="settings-pane" data-spane="media">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-openlist"></span>OpenList / Alist</h3>
+                <p class="muted">扫描直链与 115 目录树拉取（令牌认证）</p>
               </div>
-              <span id="wish-result-summary" class="muted" style="font-size:12.5px"></span>
+              <button type="button" class="btn ghost sm" id="btn-test-alist">测试连接</button>
             </div>
-            <div id="wish-results-list" class="wish-results-list"></div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>我的许愿与自动入库进度</h3>
-              <p class="muted">115 离线自动轮询入库；<strong>夸克 4K 分享默认开启每 2 小时自动增量追更</strong>（仅转存新出的期数/集数，绝不重复占空间），完成后自动生成 302 STRM 并刷新 Emby</p>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn primary sm" id="btn-wish-follow-now">🔄 立即检查夸克追更</button>
-              <button type="button" class="btn ghost sm" id="btn-wish-refresh-list">刷新进度</button>
-            </div>
-          </div>
-          <div id="wish-history-list" class="wish-history-list">
-            <div class="logs-empty">暂无许愿记录，在上方输入片名搜索或直贴链接即可开始。</div>
-          </div>
-        </div>
-      </section>
-
-      <!-- 视图 1.8：reality TV（TVBox 在线追剧 + 内置去广告代理） -->
-      <section id="view-tvbox" class="view hidden">
-        <div class="page-head">
-          <div>
-            <h2>reality TV · TVBox 追剧</h2>
-            <p class="muted">内置免网盘 Token 苹果 CMS 采集源 + M3U8 自动去广告代理；只增不删，永不自动清理旧节目</p>
-          </div>
-          <div class="wish-head-badges">
-            <button type="button" class="btn primary sm" id="btn-tvbox-sync">立即追更 &amp; 同步最新综艺</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <form id="tvbox-search-form" class="wish-search-bar">
-            <input id="tvbox-query" type="search" placeholder="输入综艺、真人秀或剧集名称（如：花儿与少年、歌手、奔跑吧、神之珠）…" autocomplete="off">
-            <button type="submit" class="btn primary" id="btn-tvbox-search">搜索在线源</button>
-          </form>
-          <div id="tvbox-search-warn" class="muted hidden" style="font-size:12px;margin-top:8px"></div>
-          <div id="tvbox-results-list" class="tvbox-grid hidden"></div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>已入库 reality TV 节目（<span id="tvbox-tracked-count">0</span> 部）</h3>
-              <p class="muted">已开启追更的节目每小时自动检查新期/新集并刷新 Emby；过期旧节目绝不自动删除，需清理时在此手动点移除</p>
-            </div>
-            <button type="button" class="btn ghost sm" id="btn-tvbox-reload">刷新列表</button>
-          </div>
-          <div id="tvbox-tracked-list" class="wish-history-list">
-            <div class="logs-empty">暂无已入库节目，点击右上角「立即追更 &amp; 同步最新综艺」或在上方搜索加入。</div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>自动上新策略与采集源设置</h3>
-              <p class="muted">全部内置于 strm-gen 运行，无需网盘 Token；支持按分类定时自动同步最新节目或导入 GitHub TVBox 配置</p>
-            </div>
-            <button type="button" class="btn primary sm" id="btn-tvbox-save-cfg">保存 TVBox 设置</button>
-          </div>
-          <div class="form-grid">
-            <div class="field full">
-              <label class="checkbox-inline">
-                <input type="checkbox" id="tvbox-autosync-enable">
-                <span><strong>定时自动同步最新热门节目（每 2 小时，只增不删）</strong> — 自动拉取下方分类近 7 天新更新节目写入 reality TV 并刷新 Emby</span>
-              </label>
-            </div>
-            <div class="field">
-              <label for="tvbox-autosync-cats">自动同步分类关键词（逗号分隔）</label>
-              <input id="tvbox-autosync-cats" placeholder="综艺, 真人秀">
-              <span class="hint">可按需追加如「国产剧, 大陆剧, 韩国剧」</span>
-            </div>
-            <div class="field">
-              <label for="tvbox-autosync-limit">单轮同步上限（部）</label>
-              <input id="tvbox-autosync-limit" type="number" min="1" max="200" placeholder="30">
-            </div>
-            <div class="field">
-              <label for="tvbox-target-dir">本地 STRM 输出目录</label>
-              <input id="tvbox-target-dir" placeholder="/data/strm/reality TV">
-            </div>
-            <div class="field">
-              <label for="tvbox-proxy-mode">播放去广告模式</label>
-              <select id="tvbox-proxy-mode">
-                <option value="proxy">内置 M3U8 去广告代理（推荐：自动剔除插播广告）</option>
-                <option value="direct">原始直链模式（不经代理，原样写入 .m3u8）</option>
-              </select>
-            </div>
-            <div class="field full">
-              <label for="tvbox-proxy-base">代理基址（写入 .strm 的 strm-gen 地址）</label>
-              <input id="tvbox-proxy-base" placeholder="http://192.168.2.1:15000">
-              <span class="hint">内网 Emby 播放默认填 http://192.168.2.1:15000，视频流仍直连 CDN，R4S 零转码开销</span>
-            </div>
-            <div class="field full divider-top">
-              <label for="tvbox-import-url">从开源 TVBox JSON 链接批量导入采集源（可选）</label>
-              <div class="input-with-action">
-                <input id="tvbox-import-url" placeholder="https://raw.githubusercontent.com/.../config.json">
-                <button type="button" class="btn ghost sm" id="btn-tvbox-import">解析导入</button>
+            <div class="form-grid">
+              <div class="field">
+                <label for="alist-url">服务器地址</label>
+                <input id="alist-url" placeholder="http://192.168.1.10:5244">
+              </div>
+              <div class="field">
+                <label for="alist-token">API 令牌（Token）</label>
+                <div class="input-with-action">
+                  <input id="alist-token" type="password" placeholder="openlist-xxx" autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="alist-token">显示</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="alist-ua">User-Agent</label>
+                <input id="alist-ua" placeholder="留空使用默认浏览器 UA">
+              </div>
+              <div class="field">
+                <label for="alist-wait">API 请求间隔（毫秒）</label>
+                <input id="alist-wait" type="number" min="0" placeholder="200">
               </div>
             </div>
-            <div class="field full">
-              <label>当前苹果 CMS JSON 采集源列表</label>
-              <div id="tvbox-sites-list" class="tvbox-sites-list"></div>
-            </div>
+            <div id="alist-test-result" class="inline-result hidden"></div>
           </div>
-        </div>
-      </section>
 
-      <!-- 视图 2：数据源连接与全局配置 -->
-      <section id="view-sources" class="view hidden">
-        <div class="page-head">
-          <div>
-            <h2>数据源连接</h2>
-            <p class="muted">按需配置全局连接参数；纯本地 NAS 或目录树用户可留空无关数据源</p>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3><span class="dot dot-openlist"></span>OpenList / Alist 连接</h3>
-              <p class="muted">用于 <code>openlist</code> 数据源扫描直链，以及 <code>tree_115</code> 的 <code>openlist://</code> 目录树拉取（仅令牌认证）</p>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-local"></span>Emby 媒体库</h3>
+                <p class="muted">入库完成后自动触发 Emby 刷新</p>
+              </div>
+              <button type="button" class="btn ghost sm" id="btn-test-emby">测试连接</button>
             </div>
-            <button type="button" class="btn ghost sm" id="btn-test-alist">测试连接</button>
-          </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="alist-url">服务器地址</label>
-              <input id="alist-url" placeholder="https://alist.example.com">
-            </div>
-            <div class="field">
-              <label for="alist-token">API 令牌（Token）</label>
-              <div class="input-with-action">
-                <input id="alist-token" type="password" placeholder="openlist-xxx" autocomplete="off">
-                <button type="button" class="toggle-vis" data-target="alist-token">显示</button>
+            <div class="form-grid">
+              <div class="field">
+                <label for="emby-url">Emby 地址</label>
+                <input id="emby-url" placeholder="http://192.168.1.10:18096">
+              </div>
+              <div class="field">
+                <label for="emby-key">Emby API Key</label>
+                <div class="input-with-action">
+                  <input id="emby-key" type="password" placeholder="Emby 后台 → API 密钥" autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="emby-key">显示</button>
+                </div>
               </div>
             </div>
-            <div class="field full">
-              <label for="alist-ua">User-Agent</label>
-              <input id="alist-ua" placeholder="留空使用默认浏览器 UA">
-              <span class="hint">115 等网盘会按 UA 校验下载签名，请保持浏览器 UA</span>
-            </div>
-            <div class="field">
-              <label for="alist-wait">API 请求间隔（毫秒）</label>
-              <input id="alist-wait" type="number" min="0" placeholder="200">
-            </div>
+            <div id="emby-test-result" class="inline-result hidden"></div>
           </div>
-          <div id="alist-test-result" class="inline-result hidden"></div>
-        </div>
 
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3><span class="dot dot-local"></span>在线中文字幕源（迅雷 60KB 特征码 + Assrt）</h3>
-              <p class="muted">默认内置<strong>免配置迅雷特征码源</strong>（仅读取视频首/中/尾各 20KB 直链分片计算指纹）；可按需填写 Assrt Token 作为冷门影视二级兜底源</p>
-            </div>
-          </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="sub-assrt-token">Assrt API Token（可选，射手网伪二级兜底源）</label>
-              <div class="input-with-action">
-                <input id="sub-assrt-token" type="password" placeholder="留空则仅使用免配置迅雷特征码源" autocomplete="off">
-                <button type="button" class="toggle-vis" data-target="sub-assrt-token">显示</button>
-              </div>
-              <span class="hint">可在 assrt.net 个人面板免费获取 32 位密钥，自动支持整季 ZIP 字幕包内存选集解压</span>
-            </div>
-            <div class="field">
-              <label for="sub-wait-ms">远程 60KB 特征码抽样间隔（毫秒）</label>
-              <input id="sub-wait-ms" type="number" min="200" max="60000" placeholder="1500">
-              <span class="hint">默认 1500ms 串行限速保护 115 直链，避免批量补全旧片时触发网盘风控</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3><span class="dot dot-openlist"></span>夸克网盘（QuarkTV 302 真直链 + 4K 综艺秒存）</h3>
-              <p class="muted">通过 Alist <code>QuarkTV</code> 驱动实现真 302 直链（不经路由器流量）；失效时直接在此一键重新扫码即可恢复</p>
-            </div>
-            <div style="display:flex;gap:8px;flex-wrap:wrap">
-              <button type="button" class="btn ghost sm" id="btn-quark-check">检查状态</button>
-              <button type="button" class="btn primary sm" id="btn-quark-qr-open">📱 扫码登录 302</button>
-              <button type="button" class="btn ghost sm" id="btn-quark-webqr-open">📱 扫码拿网页 Cookie</button>
-            </div>
-          </div>
-          <div id="quark-status-line" class="inline-result hidden"></div>
-          <div class="form-grid" style="margin-top:12px">
-            <div class="field full">
-              <label for="wish-quark-cookie">夸克网页 Cookie（可选，用于许愿中心一键 0 秒秒存 <code>pan.quark.cn/s/...</code>）</label>
-              <div class="input-with-action">
-                <input id="wish-quark-cookie" type="password" placeholder="电脑登录 pan.quark.cn → F12 → Network → 复制 drive-pc.quark.cn 请求头 Cookie" autocomplete="off">
-                <button type="button" class="toggle-vis" data-target="wish-quark-cookie">显示</button>
-              </div>
-              <span class="hint">点右上角「📱 扫码拿网页 Cookie」即可用夸克 App 扫码自动填入（无需 F12），并每 12 小时自动保活与滑动续期</span>
-            </div>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3><span class="dot dot-tree"></span>许愿中心（PanSou / 115 / Emby 自动刷新）</h3>
-              <p class="muted">接入本地 PanSou 实现中文磁力 + 115 分享秒存聚合，配置 Emby 后每次许愿落盘自动触发媒体库刷新</p>
-            </div>
-            <button type="button" class="btn ghost sm" id="btn-test-emby">测试 Emby 连接</button>
-          </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="wish-pansou-url">PanSou 聚合搜索地址</label>
-              <input id="wish-pansou-url" placeholder="http://192.168.2.1:8888">
-              <span class="hint">负责聚合中文 115 分享秒存 + 磁力熊/磁力猫/BT之家/电影港等 60+ 中文源</span>
-            </div>
-            <div class="field">
-              <label for="wish-cookie115">独立 115 Cookie（可选）</label>
-              <div class="input-with-action">
-                <input id="wish-cookie115" type="password" placeholder="留空自动复用 Alist 的 115 Cloud 登录态" autocomplete="off">
-                <button type="button" class="toggle-vis" data-target="wish-cookie115">显示</button>
-              </div>
-              <span class="hint">推荐留空，自动与 Alist 共享登录态无需重复维护</span>
-            </div>
-            <div class="field">
-              <label for="emby-url">Emby 服务器地址</label>
-              <input id="emby-url" placeholder="http://192.168.2.1:18096">
-            </div>
-            <div class="field">
-              <label for="emby-key">Emby API Key</label>
-              <div class="input-with-action">
-                <input id="emby-key" type="password" placeholder="Emby 后台 → API 密钥" autocomplete="off">
-                <button type="button" class="toggle-vis" data-target="emby-key">显示</button>
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>服务监听</h3>
+                <p class="muted">HTTP 监听端口（修改后需重启容器）</p>
               </div>
             </div>
-            <div class="field">
-              <label for="wish-torznab-url">Prowlarr / Jackett Torznab URL（可选）</label>
-              <input id="wish-torznab-url" placeholder="http://192.168.2.1:9696/1/api">
-            </div>
-            <div class="field">
-              <label for="wish-torznab-key">Torznab API Key（可选）</label>
-              <div class="input-with-action">
-                <input id="wish-torznab-key" type="password" placeholder="可选扩展中文 PT/BT 索引器" autocomplete="off">
-                <button type="button" class="toggle-vis" data-target="wish-torznab-key">显示</button>
+            <div class="form-grid">
+              <div class="field">
+                <label for="server-listen">监听地址</label>
+                <input id="server-listen" placeholder=":8080">
               </div>
             </div>
           </div>
-          <div id="emby-test-result" class="inline-result hidden"></div>
         </div>
 
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>服务监听</h3>
-              <p class="muted">HTTP 与 WebUI 绑定地址（修改后需重启服务进程生效）</p>
-            </div>
-          </div>
-          <div class="form-grid">
-            <div class="field">
-              <label for="server-listen">监听地址</label>
-              <input id="server-listen" placeholder=":8080">
-            </div>
-          </div>
-          <div class="actions">
-            <button type="button" class="btn primary" id="btn-save-global">保存全局配置并热加载</button>
-          </div>
-        </div>
-      </section>
-
-      <!-- 视图 3：账号与安全 -->
-      <section id="view-security" class="view hidden">
-        <div class="page-head">
-          <div>
-            <h2>账号与安全</h2>
-            <p class="muted">管理 WebUI 登录认证、会话有效期与自动化脚本 API Key</p>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>认证策略与 API Key</h3>
-              <p class="muted" id="sec-status-desc">当前状态加载中…</p>
-            </div>
-            <span class="badge" id="sec-status-badge">—</span>
-          </div>
-
-          <div id="sec-env-banner" class="alert warn hidden">
-            当前部分认证配置由环境变量（<code>STRM_GEN_AUTH_*</code> / <code>STRM_GEN_API_KEY</code>）托管，WebUI 对应项仅作只读展示。
-          </div>
-
-          <div class="form-grid">
-            <div class="field full">
-              <label class="checkbox-inline">
-                <input type="checkbox" id="sec-enabled">
-                <span>启用 WebUI 与 API 登录认证（关闭后局域网内任何人可直接访问）</span>
-              </label>
-            </div>
-            <div class="field">
-              <label for="sec-session-hours">会话保持有效期（小时）</label>
-              <input id="sec-session-hours" type="number" min="1" max="8760" placeholder="168">
-              <span class="hint">默认 168 小时（7 天）</span>
-            </div>
-            <div class="field full">
-              <label for="sec-api-key">Bearer API Key（供脚本或自动化调用）</label>
-              <div class="input-with-action">
-                <input id="sec-api-key" placeholder="留空表示未启用 API Key">
-                <button type="button" class="btn ghost sm" id="btn-gen-apikey">随机生成</button>
-                <button type="button" class="btn ghost sm" id="btn-copy-apikey">复制</button>
+        <!-- 分组 2：115 & 夸克 -->
+        <div class="settings-pane hidden" data-spane="cloud">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-openlist"></span>夸克网盘（302 直链 + 秒存）</h3>
+                <p class="muted">支持 QuarkTV 302 扫码登录与网页 Cookie 自动续期</p>
               </div>
-              <span class="hint">调用示例：<code>curl -H "Authorization: Bearer &lt;API_KEY&gt;" http://host:8080/api/tasks</code></span>
-            </div>
-          </div>
-          <div class="actions">
-            <button type="button" class="btn primary" id="btn-save-auth-settings">保存安全策略</button>
-          </div>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <div>
-              <h3>管理员账号与密码</h3>
-              <p class="muted">采用 PBKDF2-SHA256 加密存储，修改密码后将自动吊销其它设备旧会话</p>
-            </div>
-          </div>
-          <form id="password-form" class="form-grid">
-            <div class="field" id="sec-cur-pass-wrap">
-              <label for="sec-cur-pass">当前密码</label>
-              <input id="sec-cur-pass" type="password" autocomplete="current-password" placeholder="输入当前密码">
-            </div>
-            <div class="field">
-              <label for="sec-username">管理员用户名</label>
-              <input id="sec-username" autocomplete="username" placeholder="admin">
-            </div>
-            <div class="field">
-              <label for="sec-new-pass">新密码（至少 6 位，不改密码可留空）</label>
-              <input id="sec-new-pass" type="password" autocomplete="new-password" placeholder="至少 6 位新密码">
-            </div>
-            <div class="field">
-              <label for="sec-new-pass2">确认新密码</label>
-              <input id="sec-new-pass2" type="password" autocomplete="new-password" placeholder="再次输入新密码">
-            </div>
-            <div class="field full">
-              <div class="actions" style="margin-top:4px">
-                <button type="submit" class="btn primary" id="btn-update-password">更新账号密码</button>
+              <div class="head-actions">
+                <button type="button" class="btn ghost sm" id="btn-quark-check">检查状态</button>
+                <button type="button" class="btn primary sm" id="btn-quark-qr-open">扫码 302</button>
+                <button type="button" class="btn ghost sm" id="btn-quark-webqr-open">扫码秒存</button>
               </div>
             </div>
-          </form>
+            <div id="quark-status-line" class="inline-result hidden"></div>
+            <div class="form-grid" style="margin-top:12px">
+              <div class="field full">
+                <label for="wish-quark-cookie">夸克网页 Cookie（点上方「扫码秒存」可自动填入并每 12 小时保活）</label>
+                <div class="input-with-action">
+                  <input id="wish-quark-cookie" type="password" placeholder="留空或通过扫码自动获取" autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="wish-quark-cookie">显示</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-tree"></span>115 网盘</h3>
+                <p class="muted">推荐留空独立 Cookie，自动复用 Alist 中的 115 登录态</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field full">
+                <label for="wish-cookie115">独立 115 Cookie（可选）</label>
+                <div class="input-with-action">
+                  <input id="wish-cookie115" type="password" placeholder="留空自动复用 Alist 115 Cloud 登录态" autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="wish-cookie115">显示</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 分组 3：搜种 & 字幕 -->
+        <div class="settings-pane hidden" data-spane="search">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-tree"></span>聚合搜种源</h3>
+                <p class="muted">PanSou 中文网盘/磁力聚合 + 可选 Torznab 扩展</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field full">
+                <label for="wish-pansou-url">PanSou 地址</label>
+                <input id="wish-pansou-url" placeholder="http://192.168.1.10:8888">
+              </div>
+              <div class="field">
+                <label for="wish-torznab-url">Prowlarr / Jackett URL（可选）</label>
+                <input id="wish-torznab-url" placeholder="http://192.168.1.10:9696/1/api">
+              </div>
+              <div class="field">
+                <label for="wish-torznab-key">Torznab API Key（可选）</label>
+                <div class="input-with-action">
+                  <input id="wish-torznab-key" type="password" placeholder="可选" autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="wish-torznab-key">显示</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-local"></span>在线中文字幕</h3>
+                <p class="muted">内置免配置迅雷特征码源，可填 Assrt Token 兜底</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field">
+                <label for="sub-assrt-token">Assrt API Token（可选）</label>
+                <div class="input-with-action">
+                  <input id="sub-assrt-token" type="password" placeholder="留空仅用迅雷特征码源" autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="sub-assrt-token">显示</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="sub-wait-ms">特征码抽样间隔（毫秒）</label>
+                <input id="sub-wait-ms" type="number" min="200" max="60000" placeholder="1500">
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 分组 4：消息推送与每日 4K 早报 -->
+        <div class="settings-pane hidden" data-spane="notify">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-openlist"></span>分流推送渠道（Bark 提醒你 · Server酱播报微信）</h3>
+                <p class="muted">新片早报与美剧发现走 Bark 提醒你选片；确认手动/自动入库刷新 Emby 后，再通过 Server酱推送微信</p>
+              </div>
+              <button type="button" class="btn ghost sm" id="btn-notify-test">发送测试推送</button>
+            </div>
+            <div class="form-grid">
+              <div class="field full">
+                <label for="notify-public-url">控制台访问地址（点击通知直达）</label>
+                <input id="notify-public-url" placeholder="https://omnistrm.example.com">
+              </div>
+              <div class="field full">
+                <label for="notify-bark-url">① Bark 推送地址（个人新片发现 / 美剧更新提醒，支持换行或逗号填多个）</label>
+                <textarea id="notify-bark-url" class="notify-textarea" rows="2" placeholder="https://api.day.app/你的22位Key（可换行填多个）"></textarea>
+              </div>
+              <div class="field full divider-top">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="notify-on-ingest" checked>
+                  <span><strong>确认入库 Emby 完成后（手动/自动入库均生效），自动推送微信上新播报</strong></span>
+                </label>
+              </div>
+              <div class="field full">
+                <label for="notify-serverchan-keys">② Server酱 SendKey（免实名免费，支持换行/逗号填多位微信好友的 SendKey）</label>
+                <textarea id="notify-serverchan-keys" class="notify-textarea" rows="2" placeholder="SCTxxxxxxxxxxxxxxxx（在 sct.ftqq.com 微信扫码获取，每人一行或逗号隔开）"></textarea>
+              </div>
+              <div class="field full">
+                <label for="notify-wecom-webhook">企业微信内部群机器人 Webhook（可选）</label>
+                <div class="input-with-action">
+                  <input id="notify-wecom-webhook" type="password" placeholder="可选：https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..." autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="notify-wecom-webhook">显示</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="notify-pushplus-token">PushPlus Token（可选）</label>
+                <div class="input-with-action">
+                  <input id="notify-pushplus-token" type="password" placeholder="可选" autocomplete="off">
+                  <button type="button" class="toggle-vis" data-target="notify-pushplus-token">显示</button>
+                </div>
+              </div>
+              <div class="field">
+                <label for="notify-pushplus-topic">PushPlus 群组编码（可选）</label>
+                <input id="notify-pushplus-topic" placeholder="可选">
+              </div>
+            </div>
+            <div id="notify-test-result" class="inline-result hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-local"></span>每日 4K 新片早报</h3>
+                <p class="muted" id="daily4k-status-line">每天定时按默认条件检查新片并去重推送（不重复刷屏）</p>
+              </div>
+              <div class="head-actions">
+                <button type="button" class="btn ghost sm" id="btn-daily4k-preview">预览片单</button>
+                <button type="button" class="btn primary sm" id="btn-daily4k-run">立即推送一次</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field full">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="daily4k-enable" checked>
+                  <span><strong>启用每天定时推送 4K 新片早报</strong></span>
+                </label>
+              </div>
+              <div class="field">
+                <label for="daily4k-time">每天推送时间（北京时间）</label>
+                <input id="daily4k-time" type="time" value="09:00">
+              </div>
+              <div class="field">
+                <label for="daily4k-min-rating">最低豆瓣评分</label>
+                <input id="daily4k-min-rating" type="number" step="0.1" min="0" max="10" value="6.0" placeholder="6.0">
+              </div>
+              <div class="field">
+                <label for="daily4k-days">上架时间范围</label>
+                <select id="daily4k-days">
+                  <option value="7">近 7 天</option>
+                  <option value="14">近 14 天</option>
+                  <option value="30" selected>近 30 天</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="daily4k-year-scope">上映年份</label>
+                <select id="daily4k-year-scope">
+                  <option value="thisyear" selected>仅今年新片</option>
+                  <option value="recent2y">近两年新片</option>
+                  <option value="all">全部年份</option>
+                </select>
+              </div>
+              <div class="field full">
+                <div class="switches-grid">
+                  <label class="checkbox-inline"><input type="checkbox" id="daily4k-hide-local" checked> 排除本地媒体库已有影片</label>
+                  <label class="checkbox-inline"><input type="checkbox" id="daily4k-send-empty"> 当天无新增影片也发送简报</label>
+                </div>
+              </div>
+            </div>
+            <div id="daily4k-run-result" class="inline-result hidden"></div>
+          </div>
+        </div>
+
+        <!-- 分组 5：账号与安全 -->
+        <div class="settings-pane hidden" data-spane="security">
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>认证策略与 API Key</h3>
+                <p class="muted" id="sec-status-desc">当前状态加载中…</p>
+              </div>
+              <span class="badge" id="sec-status-badge">—</span>
+            </div>
+
+            <div id="sec-env-banner" class="alert warn hidden"></div>
+
+            <div class="form-grid">
+              <div class="field full">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="sec-enabled">
+                  <span>启用 WebUI 与 API 登录认证</span>
+                </label>
+              </div>
+              <div class="field">
+                <label for="sec-session-hours">会话有效期（小时）</label>
+                <input id="sec-session-hours" type="number" min="1" max="8760" placeholder="168">
+              </div>
+              <div class="field full">
+                <label for="sec-api-key">Bearer API Key（可选，供脚本调用）</label>
+                <div class="input-with-action">
+                  <input id="sec-api-key" placeholder="留空表示未启用 API Key">
+                  <button type="button" class="btn ghost sm" id="btn-gen-apikey">生成</button>
+                  <button type="button" class="btn ghost sm" id="btn-copy-apikey">复制</button>
+                </div>
+              </div>
+            </div>
+            <div class="actions">
+              <button type="button" class="btn primary sm" id="btn-save-auth-settings">保存安全策略</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3>管理员账号与密码</h3>
+                <p class="muted">修改密码后将自动吊销其它设备会话</p>
+              </div>
+            </div>
+            <form id="password-form" class="form-grid">
+              <div class="field" id="sec-cur-pass-wrap">
+                <label for="sec-cur-pass">当前密码</label>
+                <input id="sec-cur-pass" type="password" autocomplete="current-password" placeholder="输入当前密码">
+              </div>
+              <div class="field">
+                <label for="sec-username">管理员用户名</label>
+                <input id="sec-username" autocomplete="username" placeholder="admin">
+              </div>
+              <div class="field">
+                <label for="sec-new-pass">新密码（至少 6 位，不改可留空）</label>
+                <input id="sec-new-pass" type="password" autocomplete="new-password" placeholder="至少 6 位新密码">
+              </div>
+              <div class="field">
+                <label for="sec-new-pass2">确认新密码</label>
+                <input id="sec-new-pass2" type="password" autocomplete="new-password" placeholder="再次输入新密码">
+              </div>
+              <div class="field full">
+                <div class="actions" style="margin-top:4px">
+                  <button type="submit" class="btn primary sm" id="btn-update-password">更新账号密码</button>
+                </div>
+              </div>
+            </form>
+          </div>
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- 入库队列弹窗（115 离线进度 + 夸克每 2h 自动追更） -->
+  <div class="modal-mask" id="queue-mask">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3>入库队列与自动追更</h3>
+          <p class="muted" style="font-size:12.5px;margin-top:2px">115 离线自动轮询入库；夸克分享每 2 小时增量追更并刷新 Emby</p>
+        </div>
+        <button type="button" class="icon-btn" id="btn-queue-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="queue-toolbar">
+        <button type="button" class="btn primary sm" id="btn-wish-follow-now">立即检查夸克追更</button>
+        <button type="button" class="btn ghost sm" id="btn-wish-refresh-list">刷新进度</button>
+      </div>
+      <div id="wish-history-list" class="wish-history-list queue-scroll">
+        <div class="logs-empty">暂无入库记录，在「影视发现」中选片或直贴链接即可开始。</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 美剧 4K 追更：从 TV Series 导入弹窗 -->
+  <div class="modal-mask" id="tvt-lib-mask">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3>从本地 TV Series 导入追剧</h3>
+          <p class="muted" style="font-size:12.5px;margin-top:2px">自动识别各剧集本地已有季/集数，新集将精准落盘回原目录</p>
+        </div>
+        <button type="button" class="icon-btn" id="btn-tvt-lib-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="field" style="margin-bottom:10px">
+        <input id="tvt-lib-search" type="search" placeholder="筛选剧名或目录…">
+      </div>
+      <div id="tvt-lib-list" class="wish-history-list queue-scroll">
+        <div class="logs-empty">正在扫描 TV Series 目录…</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 美剧 4K 追更：全局策略设置弹窗 -->
+  <div class="modal-mask" id="tvt-cfg-mask">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3>美剧 4K 追更 · 策略设置</h3>
+          <p class="muted" style="font-size:12.5px;margin-top:2px">定时查海盗湾 TPB / EZTV / PanSou，默认推送提醒，支持一键切自动入库</p>
+        </div>
+        <button type="button" class="icon-btn" id="btn-tvt-cfg-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="tvt-cfg-enable" checked>
+            <span><strong>启用定时自动巡检美剧更新</strong></span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="tvt-cfg-mode">默认发现新集后的动作</label>
+          <select id="tvt-cfg-mode">
+            <option value="notify">仅推送提醒，手动一键入库（默认）</option>
+            <option value="auto">全自动提交 115 离线/秒存并通知</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tvt-cfg-interval">巡检间隔（小时）</label>
+          <input id="tvt-cfg-interval" type="number" min="1" max="24" value="3">
+        </div>
+        <div class="field">
+          <label for="tvt-cfg-quality">默认画质偏好</label>
+          <select id="tvt-cfg-quality">
+            <option value="2160p">4K (2160p) 优先，可回退 1080p</option>
+            <option value="2160p_only">仅要 4K (2160p)</option>
+            <option value="1080p">1080p 优先</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="tvt-cfg-seeds">磁力最低做种数</label>
+          <input id="tvt-cfg-seeds" type="number" min="1" max="100" value="3">
+        </div>
+        <div class="field">
+          <label for="tvt-cfg-root115">115 剧集根目录</label>
+          <input id="tvt-cfg-root115" placeholder="/115/TVSeries">
+        </div>
+        <div class="field">
+          <label for="tvt-cfg-local">本地 STRM 剧集目录</label>
+          <input id="tvt-cfg-local" placeholder="/data/strm/TV_Series">
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn primary" id="btn-tvt-cfg-save">保存设置</button>
+        <button type="button" class="btn ghost" id="btn-tvt-cfg-cancel">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 美剧 4K 追更：编辑单部剧集弹窗 -->
+  <div class="modal-mask" id="tvt-edit-mask">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3>编辑追更剧集</h3>
+        <button type="button" class="icon-btn" id="btn-tvt-edit-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full">
+          <label for="tvt-ed-title">显示剧名</label>
+          <input id="tvt-ed-title">
+        </div>
+        <div class="field">
+          <label for="tvt-ed-eng">英文原名（查海盗湾用）</label>
+          <input id="tvt-ed-eng" placeholder="如 Fallout">
+        </div>
+        <div class="field">
+          <label for="tvt-ed-imdb">IMDB ID</label>
+          <input id="tvt-ed-imdb" placeholder="如 tt12637874">
+        </div>
+        <div class="field full">
+          <label for="tvt-ed-folder">存放子目录（位于 TVSeries 下）</label>
+          <input id="tvt-ed-folder" placeholder="Fallout.S02">
+        </div>
+        <div class="field">
+          <label for="tvt-ed-season">追更季号（0=自动最新季）</label>
+          <input id="tvt-ed-season" type="number" min="0" max="50">
+        </div>
+        <div class="field">
+          <label for="tvt-ed-mode">入库策略</label>
+          <select id="tvt-ed-mode">
+            <option value="">跟随全局设置</option>
+            <option value="notify">仅推送提醒（手动入库）</option>
+            <option value="auto">自动提交 115 入库</option>
+          </select>
+        </div>
+        <div class="field full">
+          <label for="tvt-ed-quality">画质偏好</label>
+          <select id="tvt-ed-quality">
+            <option value="">跟随全局设置</option>
+            <option value="2160p">4K (2160p) 优先，可回退 1080p</option>
+            <option value="2160p_only">仅要 4K (2160p)</option>
+            <option value="1080p">1080p 优先</option>
+          </select>
+        </div>
+        <div class="field full">
+          <label class="checkbox-inline"><input type="checkbox" id="tvt-ed-enabled" checked> 启用该剧集定时巡检</label>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn primary" id="btn-tvt-edit-save">保存修改</button>
+        <button type="button" class="btn ghost" id="btn-tvt-edit-cancel">取消</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 综艺追剧：采集源与自动同步设置弹窗 -->
+  <div class="modal-mask" id="tvbox-cfg-mask">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div>
+          <h3>综艺追剧 · 采集源与同步策略</h3>
+          <p class="muted" style="font-size:12.5px;margin-top:2px">内置免 Token 采集源与 M3U8 去广告代理</p>
+        </div>
+        <button type="button" class="icon-btn" id="btn-tvbox-cfg-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="form-grid">
+        <div class="field full">
+          <label class="checkbox-inline">
+            <input type="checkbox" id="tvbox-autosync-enable">
+            <span><strong>每 2 小时自动同步最新热门节目（只增不删）</strong></span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="tvbox-autosync-cats">自动同步分类关键词</label>
+          <input id="tvbox-autosync-cats" placeholder="综艺, 真人秀">
+        </div>
+        <div class="field">
+          <label for="tvbox-autosync-limit">单轮同步上限（部）</label>
+          <input id="tvbox-autosync-limit" type="number" min="1" max="200" placeholder="30">
+        </div>
+        <div class="field">
+          <label for="tvbox-target-dir">本地 STRM 输出目录</label>
+          <input id="tvbox-target-dir" placeholder="/data/strm/reality TV">
+        </div>
+        <div class="field">
+          <label for="tvbox-proxy-mode">播放去广告模式</label>
+          <select id="tvbox-proxy-mode">
+            <option value="proxy">内置 M3U8 去广告代理（推荐）</option>
+            <option value="direct">原始直链模式</option>
+          </select>
+        </div>
+        <div class="field full">
+          <label for="tvbox-proxy-base">代理基址（写入 .strm 的地址）</label>
+          <input id="tvbox-proxy-base" placeholder="http://192.168.1.10:15000">
+        </div>
+        <div class="field full divider-top">
+          <label for="tvbox-import-url">从 TVBox JSON 链接批量导入采集源（可选）</label>
+          <div class="input-with-action">
+            <input id="tvbox-import-url" placeholder="https://raw.githubusercontent.com/.../config.json">
+            <button type="button" class="btn ghost sm" id="btn-tvbox-import">解析导入</button>
+          </div>
+        </div>
+        <div class="field full">
+          <label>当前采集源列表</label>
+          <div id="tvbox-sites-list" class="tvbox-sites-list"></div>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn primary" id="btn-tvbox-save-cfg">保存设置</button>
+        <button type="button" class="btn ghost" id="btn-tvbox-cfg-cancel">关闭</button>
+      </div>
+    </div>
   </div>
 
   <!-- 新建 / 编辑多源任务弹窗 -->
@@ -590,19 +958,18 @@
         <button type="button" class="icon-btn" id="btn-close-task" aria-label="关闭弹窗">✕</button>
       </div>
 
-      <!-- 3 段式数据源切换器 -->
       <div class="source-tabs" id="t-source-tabs" role="tablist">
         <button type="button" class="source-tab active" data-source="openlist">
           <strong>OpenList API</strong>
-          <span>数据源 A · 直链/追更</span>
+          <span>直链 / 追更</span>
         </button>
         <button type="button" class="source-tab" data-source="tree_115">
           <strong>115 目录树</strong>
-          <span>数据源 B · 大库零风控</span>
+          <span>大库零风控</span>
         </button>
         <button type="button" class="source-tab" data-source="local_fs">
           <strong>本地 NFS/SMB</strong>
-          <span>数据源 C · NAS 防唤醒</span>
+          <span>NAS 防唤醒</span>
         </button>
       </div>
 
@@ -610,7 +977,6 @@
         <div class="field">
           <label for="t-id">任务 ID *</label>
           <input id="t-id" placeholder="movie">
-          <span class="hint">唯一标识，保存后不可修改</span>
         </div>
         <div class="field">
           <label for="t-name">显示名称</label>
@@ -628,7 +994,6 @@
         </div>
       </div>
 
-      <!-- 数据源 A：OpenList 专属 -->
       <div id="panel-openlist" class="source-panel">
         <div class="form-grid">
           <div class="field full">
@@ -644,7 +1009,7 @@
             </select>
           </div>
           <div class="field hidden" id="ol-public-wrap">
-            <label for="t-ol-public">公网地址（public_url，可选）</label>
+            <label for="t-ol-public">公网地址（可选）</label>
             <input id="t-ol-public" placeholder="https://alist-public.example.com">
           </div>
           <div class="field full hidden" id="ol-replace-wrap">
@@ -652,36 +1017,33 @@
             <div class="inline-pair">
               <input id="t-ol-prefix" placeholder="替换自：https://alist.example.com/d/nas">
               <span>→</span>
-              <input id="t-ol-prefix-to" placeholder="替换为：/mnt/nas（留空即去除）">
+              <input id="t-ol-prefix-to" placeholder="替换为：/mnt/nas">
             </div>
-            <label class="checkbox-inline"><input type="checkbox" id="t-ol-urlencode" checked> URL 编码路径（生成本地明文路径时取消勾选）</label>
-            <label class="checkbox-inline"><input type="checkbox" id="t-ol-withsign"> 附加签名（?sign=，仅替换为 http(s) 链接时开启）</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-ol-urlencode" checked> URL 编码路径</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-ol-withsign"> 附加签名（?sign=）</label>
           </div>
           <div class="field full divider-top">
             <label class="checkbox-inline">
               <input type="checkbox" id="t-ol-dirdiff">
-              <span><strong>启用目录对比增量（dir_diff）</strong> — 对比远端目录修改时间，未变化的老目录 0 请求直接跳过</span>
+              <span><strong>启用目录对比增量（dir_diff）</strong> — 未变化的老目录 0 请求跳过</span>
             </label>
           </div>
           <div class="field full hidden" id="ol-dirdiff-depth-wrap">
-            <label for="t-ol-dirdiff-depth">对比目录层级（dir_diff_depth）</label>
+            <label for="t-ol-dirdiff-depth">对比目录层级</label>
             <select id="t-ol-dirdiff-depth">
-              <option value="1">1 级子目录（推荐：电影库 / 单层剧集目录，每次仅 1 次根目录请求）</option>
-              <option value="2">2 级子目录（适合 /剧集/剧名/Season 1 分季目录追更）</option>
+              <option value="1">1 级子目录（推荐：电影库 / 单层剧集）</option>
+              <option value="2">2 级子目录（分季目录追更）</option>
               <option value="3">3 级子目录</option>
             </select>
-            <span class="hint">首次运行将建立一次完整目录时间快照；之后点击「增量运行」仅进入新增或修改时间变化的目录（需要时可随时点「全量重扫」）</span>
           </div>
         </div>
       </div>
 
-      <!-- 数据源 B：115 目录树专属 -->
       <div id="panel-tree_115" class="source-panel hidden">
         <div class="form-grid">
           <div class="field full">
-            <label for="t-tr-file">目录树文件位置（本地路径 / HTTP 链接 / openlist://）*</label>
-            <input id="t-tr-file" placeholder="/mnt/115/media/根目录*_目录树.txt 或 http://... 或 openlist:///115/目录树/*_目录树.txt">
-            <span class="hint">支持 UTF-16LE/BE 与 UTF-8；本地路径与 <code>openlist://</code> 支持通配符 <code>*</code> 自动选最新非空文件；HTTP 直链若指向 OpenList 需注意下载签名设置（开启签名时推荐改用 <code>openlist://</code>）</span>
+            <label for="t-tr-file">目录树文件位置 *</label>
+            <input id="t-tr-file" placeholder="/mnt/115/... 或 openlist:///115/目录树/*_目录树.txt">
           </div>
           <div class="field">
             <label for="t-tr-source">树内截取根前缀 *</label>
@@ -690,48 +1052,45 @@
           <div class="field">
             <label for="t-tr-mode">输出模式</label>
             <select id="t-tr-mode">
-              <option value="http_url">http_url — HTTP 链接（OpenList / rclone / WebDAV / Nginx）</option>
+              <option value="http_url">http_url — HTTP 链接</option>
               <option value="raw_path">raw_path — 原始树内路径</option>
-              <option value="path_replace">path_replace — 路径前缀替换（挂载路径或任意链接）</option>
+              <option value="path_replace">path_replace — 路径前缀替换</option>
             </select>
           </div>
           <div class="field full" id="tr-public-wrap">
-            <label for="t-tr-public">HTTP 访问前缀（public_url）*</label>
-            <input id="t-tr-public" placeholder="http://192.168.1.10:19798/dav/115/电影 或 https://alist.example.com/d/115/电影">
-            <span class="hint">拼接目录树相对路径生成 .strm；若填 OpenList <code>/d/...</code> 链接，请确保对应目录未强制下载签名或经反代免签</span>
+            <label for="t-tr-public">HTTP 访问前缀 *</label>
+            <input id="t-tr-public" placeholder="http://192.168.1.10:19798/dav/115/电影">
           </div>
           <div class="field full hidden" id="tr-replace-wrap">
-            <label>前缀替换规则（url_prefix → prefix_to）</label>
+            <label>前缀替换规则</label>
             <div class="inline-pair">
-              <input id="t-tr-prefix" placeholder="被替换前缀（留空默认 source_dir）">
+              <input id="t-tr-prefix" placeholder="被替换前缀">
               <span>→</span>
-              <input id="t-tr-prefix-to" placeholder="替换为：/mnt/115/media/电影 或 http://...">
+              <input id="t-tr-prefix-to" placeholder="替换为">
             </div>
-            <span class="hint">可替换为 rclone/CD2/本地挂载路径，也可替换为任意 HTTP 链接</span>
           </div>
           <div class="field full" id="tr-urlencode-wrap">
-            <label class="checkbox-inline"><input type="checkbox" id="t-tr-urlencode" checked> URL 逐段编码路径（生成 HTTP 链接时开启；生成本地路径时请取消勾选）</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-tr-urlencode" checked> URL 逐段编码路径</label>
           </div>
           <div class="field full">
             <details class="helper-details" id="tr-http-auth-details">
-              <summary>HTTP 访问鉴权（可选，内网免鉴权或本地路径可全部留空）</summary>
-              <p class="muted" style="margin:6px 0 10px">用于拉取需要鉴权的 HTTP(S) 目录树文件或 HTTP 伴生文件；无需鉴权时请留空。</p>
-              <div class="form-grid">
+              <summary>HTTP 访问鉴权（可选）</summary>
+              <div class="form-grid" style="margin-top:8px">
                 <div class="field">
-                  <label for="t-tr-auth-user">Basic Auth 用户名（可选）</label>
-                  <input id="t-tr-auth-user" placeholder="留空表示不发送 Basic Auth" autocomplete="off">
+                  <label for="t-tr-auth-user">Basic Auth 用户名</label>
+                  <input id="t-tr-auth-user" autocomplete="off">
                 </div>
                 <div class="field">
-                  <label for="t-tr-auth-pass">Basic Auth 密码（可选）</label>
+                  <label for="t-tr-auth-pass">Basic Auth 密码</label>
                   <div class="input-with-action">
-                    <input id="t-tr-auth-pass" type="password" placeholder="••••••" autocomplete="off">
+                    <input id="t-tr-auth-pass" type="password" autocomplete="off">
                     <button type="button" class="toggle-vis" data-target="t-tr-auth-pass">显示</button>
                   </div>
                 </div>
                 <div class="field full">
-                  <label for="t-tr-auth-header">自定义 Authorization 请求头（可选，优先于用户名/密码）</label>
+                  <label for="t-tr-auth-header">自定义 Authorization 请求头</label>
                   <div class="input-with-action">
-                    <input id="t-tr-auth-header" type="password" placeholder="例如：Bearer your-token" autocomplete="off">
+                    <input id="t-tr-auth-header" type="password" autocomplete="off">
                     <button type="button" class="toggle-vis" data-target="t-tr-auth-header">显示</button>
                   </div>
                 </div>
@@ -741,139 +1100,128 @@
         </div>
       </div>
 
-      <!-- 数据源 C：本地 NFS/SMB 专属 -->
       <div id="panel-local_fs" class="source-panel hidden">
         <div class="form-grid">
           <div class="field full">
-            <label for="t-fs-source">本地源目录（本地路径或 NFS/SMB 挂载绝对路径）*</label>
+            <label for="t-fs-source">本地源目录 *</label>
             <input id="t-fs-source" placeholder="/mnt/nas/movies">
           </div>
           <div class="field">
             <label for="t-fs-mode">输出模式</label>
             <select id="t-fs-mode">
-              <option value="http_url">http_url — HTTP 链接（局域网静态 HTTP，零唤醒推荐）</option>
+              <option value="http_url">http_url — HTTP 链接</option>
               <option value="raw_path">raw_path — 原始本地路径</option>
-              <option value="path_replace">path_replace — 路径前缀替换（容器路径或任意链接）</option>
+              <option value="path_replace">path_replace — 路径前缀替换</option>
             </select>
           </div>
           <div class="field" id="fs-public-wrap">
-            <label for="t-fs-public">HTTP 访问前缀（public_url）*</label>
+            <label for="t-fs-public">HTTP 访问前缀 *</label>
             <input id="t-fs-public" placeholder="http://192.168.1.20:8090/movies">
           </div>
           <div class="field full hidden" id="fs-replace-wrap">
-            <label>前缀替换规则（url_prefix → prefix_to）</label>
+            <label>前缀替换规则</label>
             <div class="inline-pair">
-              <input id="t-fs-prefix" placeholder="被替换前缀（留空默认 source_dir）">
+              <input id="t-fs-prefix" placeholder="被替换前缀">
               <span>→</span>
-              <input id="t-fs-prefix-to" placeholder="替换为：/media/movies 或 http://...">
+              <input id="t-fs-prefix-to" placeholder="替换为">
             </div>
           </div>
           <div class="field full">
-            <label for="t-fs-sentinel">挂载点哨兵文件（可选，强烈建议配置）</label>
+            <label for="t-fs-sentinel">挂载点哨兵文件（可选）</label>
             <input id="t-fs-sentinel" placeholder="/mnt/nas/movies/.strm-mounted">
-            <span class="hint">文件不存在时判定 NFS/SMB 断联，立即中止任务并阻断同步删除</span>
           </div>
           <div class="field full">
-            <label class="checkbox-inline" id="fs-urlencode-wrap"><input type="checkbox" id="t-fs-urlencode" checked> URL 逐段编码路径（生成本地路径时请取消勾选）</label>
-            <label class="checkbox-inline"><input type="checkbox" id="t-fs-skipsym" checked> 跳过符号链接（防止循环目录死循环）</label>
+            <label class="checkbox-inline" id="fs-urlencode-wrap"><input type="checkbox" id="t-fs-urlencode" checked> URL 逐段编码路径</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-fs-skipsym" checked> 跳过符号链接</label>
           </div>
         </div>
       </div>
 
-      <!-- 源测试结果条 -->
       <div class="modal-source-test">
         <button type="button" class="btn ghost sm" id="btn-test-task-source">测试数据源连通性</button>
         <span id="task-source-test-msg" class="muted"></span>
       </div>
 
-      <!-- 通用目标与策略配置 -->
       <div class="form-grid" style="margin-top:12px">
         <div class="field full">
-          <label for="t-target">本地输出目录（target_dir，SSD 目录）*</label>
-          <input id="t-target" placeholder="/opt/appdata/emby/strm/电影">
+          <label for="t-target">本地输出目录（target_dir）*</label>
+          <input id="t-target" placeholder="/data/strm/Movie">
         </div>
         <div class="field">
           <label for="t-concurrency">并发数</label>
           <input id="t-concurrency" type="number" min="1" placeholder="50">
         </div>
         <div class="field">
-          <label for="t-min-size">最小视频体积过滤（MB，防广告小片）</label>
-          <input id="t-min-size" type="number" min="0" placeholder="0（不过滤，建议填 100）">
-          <span class="hint">小于该体积的广告视频、Sample 样片与蓝光 BDMV 小碎片段将自动过滤</span>
+          <label for="t-min-size">最小视频体积（MB）</label>
+          <input id="t-min-size" type="number" min="0" placeholder="100">
         </div>
         <div class="field full">
-          <label for="t-exts">视频后缀（逗号分隔，留空用默认）</label>
+          <label for="t-exts">视频后缀（留空用默认）</label>
           <input id="t-exts" placeholder=".mp4, .mkv, .ts">
         </div>
         <div class="field full">
-          <label for="t-excludes">排除关键词 / 通配符（逗号分隔，自动跳过匹配的文件与子目录）</label>
-          <input id="t-excludes" placeholder="例如：更多无水印, www.4ksj.net_发布, /sample/">
-          <div class="cron-chips">
-            <button type="button" class="chip" id="btn-preset-excludes">+ 填入常见资源站广告与 Sample 过滤规则</button>
-            <span class="hint" style="align-self:center">支持子串、<code>*</code> 通配符，或用 <code>/sample/</code> 精确匹配同名目录</span>
+          <label for="t-excludes">排除关键词 / 通配符</label>
+          <div class="input-with-action">
+            <input id="t-excludes" placeholder="更多无水印, www.4ksj.net_发布, /sample/">
+            <button type="button" class="btn ghost sm" id="btn-preset-excludes">常用广告词</button>
           </div>
-        </div>
-
-        <div class="field full switches-grid">
-          <label class="checkbox-inline"><input type="checkbox" id="t-enabled" checked> 启用任务</label>
-          <label class="checkbox-inline"><input type="checkbox" id="t-clean-ad-names" checked> 去除广告前缀（仅改本地名，不影响 115 播放）</label>
-          <label class="checkbox-inline"><input type="checkbox" id="t-overwrite"> 覆盖已有文件</label>
-          <label class="checkbox-inline"><input type="checkbox" id="t-only-new"> 仅处理新增（only_new 基线）</label>
-          <label class="checkbox-inline"><input type="checkbox" id="t-sync"> 同步删除过期 .strm（sync_delete）</label>
-        </div>
-
-        <div class="field hidden" id="t-min-videos-wrap">
-          <label for="t-min-videos">删除护栏最低视频数（min_videos_for_delete）</label>
-          <input id="t-min-videos" type="number" min="1" placeholder="1">
-          <span class="hint">扫描到的视频数低于此阈值时跳过同步删除，防截断误删</span>
-          <span class="hint hidden" id="t-tree-checksum-hint">115 目录树需要同名 .sha256 校验文件才会执行同步删除</span>
         </div>
 
         <div class="field full divider-top">
-          <label class="checkbox-inline"><input type="checkbox" id="t-dl-enable"> 本地化伴生文件（字幕 / 海报 / NFO 到 SSD）</label>
+          <div class="switches-grid">
+            <label class="checkbox-inline"><input type="checkbox" id="t-enabled" checked> 启用任务</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-clean-ad-names" checked> 净化广告片名</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-overwrite"> 覆盖已有 STRM</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-only-new"> 仅增量新增</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-sync"> 同步删除</label>
+          </div>
+          <span class="hint hidden" id="t-tree-checksum-hint">115 目录树任务支持变更校验跳过无变动运行。</span>
+        </div>
+
+        <div class="field hidden" id="t-min-videos-wrap">
+          <label for="t-min-videos">同步删除保底视频数</label>
+          <input id="t-min-videos" type="number" min="1" placeholder="1">
+        </div>
+
+        <div class="field full divider-top">
+          <label class="checkbox-inline"><input type="checkbox" id="t-dl-enable"> 伴生文件本地化（字幕 / 海报 / NFO）</label>
         </div>
         <div class="field full hidden" id="dl-field">
-          <div class="switches-grid">
-            <label class="checkbox-inline"><input type="checkbox" id="t-dl-subtitle"> 字幕 (.ass/.srt/.ssa/.sub)</label>
-            <label class="checkbox-inline"><input type="checkbox" id="t-dl-image"> 图片 (.png/.jpg/.jpeg)</label>
-            <label class="checkbox-inline"><input type="checkbox" id="t-dl-nfo"> NFO (.nfo)</label>
+          <div class="switches-grid" style="margin-bottom:10px">
+            <label class="checkbox-inline"><input type="checkbox" id="t-dl-subtitle"> 字幕</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-dl-image"> 海报图片</label>
+            <label class="checkbox-inline"><input type="checkbox" id="t-dl-nfo"> NFO 元数据</label>
           </div>
-          <div class="form-grid" style="margin-top:10px">
+          <div class="form-grid">
             <div class="field">
-              <label for="t-dl-other">其他后缀（逗号分隔）</label>
-              <input id="t-dl-other" placeholder=".zip, .md">
+              <label for="t-dl-other">额外下载后缀</label>
+              <input id="t-dl-other" placeholder=".ass, .sup">
             </div>
             <div class="field">
-              <label for="t-dl-concurrency">伴生下载并发数</label>
+              <label for="t-dl-concurrency">伴生下载并发</label>
               <input id="t-dl-concurrency" type="number" min="1" placeholder="5">
             </div>
           </div>
         </div>
 
         <div class="field full divider-top">
-          <label class="checkbox-inline">
-            <input type="checkbox" id="t-autosub-enable">
-            <span><strong>自动在线匹配下载中文字幕</strong> — 当网盘原目录无外挂字幕时，自动通过 60KB 特征码匹配最佳中文字幕并转 UTF-8 落盘</span>
-          </label>
+          <label class="checkbox-inline"><input type="checkbox" id="t-autosub-enable"> 自动在线匹配中文字幕</label>
         </div>
         <div class="field full hidden" id="autosub-field">
-          <label class="checkbox-inline" style="margin-bottom:10px">
-            <input type="checkbox" id="t-autosub-backfill">
-            <span>顺带自动渐进补全存量无字幕旧资源（每次扫描后自动补全最多 30 部缺字幕旧片；也可随时点卡片「补全字幕」全量补齐）</span>
-          </label>
           <div class="form-grid">
             <div class="field">
-              <label for="t-autosub-prefer">多字幕择优偏好</label>
+              <label for="t-autosub-prefer">优先语言偏好</label>
               <select id="t-autosub-prefer">
-                <option value="bilingual">简英双语 ASS 优先（推荐：双语 &gt; 简体 &gt; 繁体）</option>
-                <option value="simplified">纯简体中文优先（简体 &gt; 简英双语 &gt; 繁体）</option>
-                <option value="traditional">繁体中文优先（繁英双语 &gt; 繁体 &gt; 简体）</option>
+                <option value="bilingual">中英双语优先</option>
+                <option value="zh">简体中文优先</option>
               </select>
             </div>
             <div class="field">
-              <label for="t-autosub-retrydays">无字幕冷门片冷却重试天数</label>
-              <input id="t-autosub-retrydays" type="number" min="1" max="90" placeholder="7">
-              <span class="hint">冷却期内不再重复请求 115 直链（按住 Shift 点击「补全字幕」可强制忽略冷却重试）</span>
+              <label for="t-autosub-retrydays">未命中冷却天数</label>
+              <input id="t-autosub-retrydays" type="number" min="1" placeholder="7">
+            </div>
+            <div class="field full">
+              <label class="checkbox-inline"><input type="checkbox" id="t-autosub-backfill"> 每次运行时顺带检查存量无字幕片</label>
             </div>
           </div>
         </div>
@@ -893,7 +1241,7 @@
         <h3>复制任务</h3>
         <button type="button" class="icon-btn" id="btn-copy-close" aria-label="关闭">✕</button>
       </div>
-      <p class="muted" style="font-size:13px">副本将默认禁用，并清空定时与同步删除，避免与原任务输出目录冲突；保存后请修改配置再启用。</p>
+      <p class="muted" style="font-size:13px">副本将默认禁用并清空定时与同步删除。</p>
       <div class="field" style="margin-top:12px">
         <label for="copy-id">新任务 ID *</label>
         <input id="copy-id" placeholder="movie-copy">
@@ -928,13 +1276,13 @@
       <div id="logs-stats-bar" class="logs-stats-bar"></div>
 
       <div class="logs-toolbar">
-        <div class="filter-pills" id="logs-kind-filters">
+        <div class="filter-pills scroll-pills" id="logs-kind-filters">
           <button type="button" class="pill active" data-lkind="all">全部</button>
           <button type="button" class="pill" data-lkind="changes">新增 &amp; 下载</button>
           <button type="button" class="pill" data-lkind="subtitles">中文字幕</button>
           <button type="button" class="pill" data-lkind="dir_scan">变动目录</button>
-          <button type="button" class="pill" data-lkind="filtered">已过滤广告/小片</button>
-          <button type="button" class="pill" data-lkind="dir_skip">未变跳过目录</button>
+          <button type="button" class="pill" data-lkind="filtered">已过滤</button>
+          <button type="button" class="pill" data-lkind="dir_skip">未变跳过</button>
           <button type="button" class="pill" data-lkind="error">异常</button>
         </div>
         <label class="checkbox-inline" style="font-size:12.5px">
@@ -944,27 +1292,27 @@
       </div>
 
       <div id="logs-list" class="logs-list">
-        <div class="logs-empty">暂无运行明细，点击任务的「运行」后将在此实时滚动展示更新条目。</div>
+        <div class="logs-empty">暂无运行明细。</div>
       </div>
     </div>
   </div>
 
-  <!-- 直贴磁力 / 115 分享链接弹窗 -->
+  <!-- 直贴磁力 / 115 / 夸克分享链弹窗 -->
   <div class="modal-mask" id="paste-mask">
     <div class="modal modal-sm">
       <div class="modal-head">
-        <h3>直贴磁力链 / 115 分享链</h3>
+        <h3>直贴资源链接</h3>
         <button type="button" class="icon-btn" id="btn-paste-close" aria-label="关闭">✕</button>
       </div>
-      <p class="muted" style="font-size:13px">粘贴 <code>magnet:?</code>、<code>ed2k://</code>、<code>115.com/s/...</code> 或 <code>pan.quark.cn/s/...</code> 链接，自动完成 0 秒秒存/离线、增量 STRM、补中文字幕与 Emby 刷新。</p>
+      <p class="muted" style="font-size:12.5px">支持 <code>magnet:?</code>、<code>ed2k://</code>、<code>115.com/s/...</code> 或 <code>pan.quark.cn/s/...</code>。</p>
       <div class="form-grid" style="margin-top:12px">
         <div class="field full">
           <label for="paste-url">资源链接 *</label>
-          <input id="paste-url" placeholder="magnet:?xt=urn:btih:... / 115.com/s/... / pan.quark.cn/s/...">
+          <input id="paste-url" placeholder="粘贴磁力链、115 或夸克分享链">
         </div>
         <div class="field">
-          <label for="paste-pwd">提取码（4 位，可选）</label>
-          <input id="paste-pwd" placeholder="若链接已带 ?password= 可留空">
+          <label for="paste-pwd">提取码（可选）</label>
+          <input id="paste-pwd" placeholder="已带 ?password= 可留空">
         </div>
         <div class="field">
           <label for="paste-title">备注片名（可选）</label>
@@ -976,13 +1324,13 @@
         </div>
       </div>
       <div class="actions">
-        <button type="button" class="btn primary" id="btn-paste-submit">立即推送 115 并自动入库</button>
+        <button type="button" class="btn primary" id="btn-paste-submit">提交并自动入库</button>
         <button type="button" class="btn ghost" id="btn-paste-cancel">取消</button>
       </div>
     </div>
   </div>
 
-  <!-- reality TV 在线试播测试弹窗 -->
+  <!-- 综艺在线试播测试弹窗 -->
   <div class="modal-mask" id="tvbox-preview-mask">
     <div class="modal modal-lg">
       <div class="modal-head">
@@ -992,37 +1340,30 @@
         </div>
         <button type="button" class="icon-btn" id="btn-tvbox-preview-close" aria-label="关闭">✕</button>
       </div>
-
       <div class="tvbox-preview-bar">
-        <label for="tvbox-preview-ep" style="font-size:12.5px;color:var(--muted)">切换期数/集数：</label>
+        <label for="tvbox-preview-ep" style="font-size:12.5px;color:var(--muted)">期数/集数：</label>
         <select id="tvbox-preview-ep" class="tvbox-preview-select"></select>
         <div id="tvbox-preview-badges" class="tvbox-preview-badges"></div>
       </div>
-
       <div id="tvbox-preview-status" class="tvbox-preview-status">正在解析去广告 M3U8 清单…</div>
-
       <div class="tvbox-preview-stage">
         <video id="tvbox-preview-video" class="tvbox-preview-video" controls playsinline webkit-playsinline preload="auto"></video>
       </div>
-
-      <div class="actions" style="justify-content:space-between;flex-wrap:wrap">
-        <span class="muted" style="font-size:12px">提示：试播走与 Emby 相同的内置去广告代理，画面正常即代表浏览器和 Infuse 均可播放。</span>
-        <div style="display:flex;gap:8px">
-          <button type="button" class="btn primary" id="btn-tvbox-preview-add">确认加入 reality TV</button>
-          <button type="button" class="btn ghost" id="btn-tvbox-preview-cancel">关闭</button>
-        </div>
+      <div class="actions" style="justify-content:flex-end">
+        <button type="button" class="btn primary" id="btn-tvbox-preview-add">确认加入追更</button>
+        <button type="button" class="btn ghost" id="btn-tvbox-preview-cancel">关闭</button>
       </div>
     </div>
   </div>
 
-  <!-- 夸克网盘扫码登录弹窗（支持 QuarkTV 302 与 网页秒存 Cookie 自动续期双模式） -->
+  <!-- 夸克网盘扫码登录弹窗 -->
   <div class="modal-mask" id="quark-qr-mask">
     <div class="modal modal-sm">
       <div class="modal-head">
         <h3 id="quark-qr-title">夸克网盘扫码登录</h3>
         <button type="button" class="icon-btn" id="btn-quark-qr-close" aria-label="关闭">✕</button>
       </div>
-      <p class="muted" id="quark-qr-desc" style="font-size:13px">请使用手机 <strong>夸克 App</strong> 扫描下方二维码并点击确认授权。</p>
+      <p class="muted" id="quark-qr-desc" style="font-size:13px">请使用手机夸克 App 扫描下方二维码确认授权。</p>
       <div id="quark-qr-status" class="tvbox-preview-status" style="margin-top:10px">正在申请最新登录二维码…</div>
       <div class="quark-qr-box">
         <img id="quark-qr-img" class="quark-qr-img hidden" alt="夸克登录二维码">
@@ -1030,7 +1371,7 @@
       <div class="actions" style="justify-content:space-between;flex-wrap:wrap">
         <button type="button" class="btn ghost sm" id="btn-quark-qr-refresh">刷新二维码</button>
         <div style="display:flex;gap:8px">
-          <button type="button" class="btn primary" id="btn-quark-qr-confirm">✅ 我已扫码，确认激活</button>
+          <button type="button" class="btn primary" id="btn-quark-qr-confirm">我已扫码，确认激活</button>
           <button type="button" class="btn ghost" id="btn-quark-qr-cancel">关闭</button>
         </div>
       </div>
@@ -1039,18 +1380,6 @@
 
   <template id="empty-tasks">
     <div class="empty">
-      <svg width="180" height="106" viewBox="0 0 180 106" aria-hidden="true" fill="none">
-        <ellipse cx="90" cy="92" rx="62" ry="5" fill="var(--bg-subtle)"/>
-        <g stroke="currentColor" stroke-linejoin="round" stroke-width="1.7">
-          <path d="M24 43h12m-6-6v12m111-24h10m-5-5v10M14 69h6m-3-3v6m134 4h8m-4-4v8" opacity=".55"/>
-          <path d="M44 82V31q0-6 6-6h26l10 10h43q6 0 6 6v41z" fill="var(--accent-soft)"/>
-          <rect x="68" y="16" width="54" height="62" rx="5" transform="rotate(10 95 47)" fill="var(--bg-elevated)"/>
-          <path d="M83 28l29 5m-30 3 18 3" opacity=".55"/>
-          <path d="M44 84l-5-33q-1-6 5-6h92q6 0 5 6l-6 33q-1 6-7 6H51q-6 0-7-6z" fill="var(--accent-soft)"/>
-        </g>
-        <circle cx="90" cy="67" r="14" fill="currentColor"/>
-        <path d="M87 60.5v13l10-6.5z" fill="var(--bg-elevated)"/>
-      </svg>
       <h3>创建第一个任务</h3>
       <p>选择数据源和输出目录，开始生成 STRM 文件。</p>
       <button type="button" class="btn ghost" data-create>新建任务</button>
@@ -1058,6 +1387,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js"></script>
+  <script src="/app.js?v=5.0.0"></script>
 </body>
 </html>

@@ -15,11 +15,11 @@
     path_replace: '前缀替换',
   };
 
-  const THEME_MODES = ['auto', 'light', 'dark'];
+  const THEME_MODES = ['light', 'gb', 'dark'];
   const THEME_TEXT = {
-    auto: '主题：自动',
-    light: '主题：浅色',
-    dark: '主题：深色',
+    light: '像素：明亮',
+    gb: '像素：掌机绿',
+    dark: '像素：暗夜',
   };
 
   let authStatus = null;
@@ -30,7 +30,12 @@
   let trUrlEncodeTouched = false;
   let fsUrlEncodeTouched = false;
   let copySrc = null;
-  let currentView = 'tasks';
+  let currentView = 'discover';
+  let currentSettingsTab = 'media';
+  let currentTVTab = 'series';
+  let tvTrackerState = null;
+  let tvTrackerLibrary = [];
+  let editingTVShowId = null;
   let sourceFilter = 'all';
   let searchQuery = '';
   let currentPage = 1;
@@ -45,8 +50,10 @@
   let wishSearchData = null;
   let wishSourceFilter = 'all';
   let wishHistory = [];
-  let wishTargetTouched = false;
   let wishPollTimer = null;
+  let recent4kData = null;
+  let recent4kSourceFilter = 'all';
+  let recent4kLoading = false;
   let tvboxState = null;
   let tvboxSearchResults = [];
   const PAGE_SIZE = 10;
@@ -88,21 +95,20 @@
     return new Date(iso).toLocaleString('zh-CN', { hour12: false });
   }
 
-  // --- 主题管理 ---
+  // --- 主题管理（默认 16-bit 像素明亮风格，告别暗黑默认） ---
   function getTheme() {
     const saved = localStorage.getItem('strm_gen_theme');
-    return THEME_MODES.includes(saved) ? saved : 'auto';
+    return THEME_MODES.includes(saved) ? saved : 'light';
   }
 
   function applyTheme(mode) {
-    if (mode === 'auto') {
-      document.documentElement.removeAttribute('data-theme');
-    } else {
-      document.documentElement.setAttribute('data-theme', mode);
-    }
+    if (!THEME_MODES.includes(mode)) mode = 'light';
+    document.documentElement.setAttribute('data-theme', mode);
     localStorage.setItem('strm_gen_theme', mode);
     document.querySelectorAll('.theme-toggle-btn').forEach(btn => {
-      btn.textContent = btn.id === 'btn-theme-auth' ? (mode === 'dark' ? '☾' : mode === 'light' ? '☀' : '◐') : THEME_TEXT[mode];
+      btn.textContent = btn.id === 'btn-theme-auth'
+        ? (mode === 'gb' ? 'GB' : mode === 'dark' ? '☾' : '☀')
+        : THEME_TEXT[mode];
     });
   }
 
@@ -150,7 +156,7 @@
     showAuthAlert('');
 
     if (status.setup_required) {
-      $('auth-title').textContent = '初始化 strm-gen';
+      $('auth-title').textContent = '初始化 OmniStrm';
       $('auth-subtitle').textContent = '首次使用请创建管理员账号，或显式关闭认证';
       $('setup-form').classList.remove('hidden');
       $('login-form').classList.add('hidden');
@@ -167,8 +173,8 @@
           : '请在服务端设置 STRM_GEN_SETUP_TOKEN 环境变量并重启服务。');
       }
     } else {
-      $('auth-title').textContent = '登录 strm-gen';
-      $('auth-subtitle').textContent = '多数据源媒体 STRM 生成台';
+      $('auth-title').textContent = '登录 OmniStrm';
+      $('auth-subtitle').textContent = '全能影视发现、追更与 STRM 控制台';
       $('setup-form').classList.add('hidden');
       $('login-form').classList.remove('hidden');
       $('login-username').value = '';
@@ -185,21 +191,63 @@
     $('btn-logout').classList.toggle('hidden', !authed);
   }
 
+  function switchSettingsTab(tab) {
+    currentSettingsTab = tab || 'media';
+    document.querySelectorAll('#settings-subtabs .pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.stab === currentSettingsTab);
+    });
+    document.querySelectorAll('.settings-pane').forEach(pane => {
+      pane.classList.toggle('hidden', pane.dataset.spane !== currentSettingsTab);
+    });
+    $('btn-save-global')?.classList.toggle('hidden', currentSettingsTab === 'security');
+    if (currentSettingsTab === 'cloud') {
+      loadQuarkStatusCard().catch(() => {});
+    } else if (currentSettingsTab === 'notify') {
+      loadDaily4KState().catch(() => {});
+    }
+  }
+
+  function switchTVTab(tab) {
+    currentTVTab = tab === 'reality' ? 'reality' : 'series';
+    document.querySelectorAll('#tv-subtabs .pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.tvtab === currentTVTab);
+    });
+    $('tv-pane-series')?.classList.toggle('hidden', currentTVTab !== 'series');
+    $('tv-pane-reality')?.classList.toggle('hidden', currentTVTab !== 'reality');
+    if (currentTVTab === 'series') {
+      loadTVTrackerState().catch(() => {});
+    } else {
+      loadTVBoxState().catch(() => {});
+    }
+  }
+
+  function showDiscoverMode(mode) {
+    const isSearch = mode === 'search';
+    $('discover-recent-panel')?.classList.toggle('hidden', isSearch);
+    $('discover-search-panel')?.classList.toggle('hidden', !isSearch);
+  }
+
   function switchView(view) {
+    if (view === 'wish' || view === 'recent4k') view = 'discover';
+    if (view === 'sources') { view = 'settings'; switchSettingsTab('media'); }
+    if (view === 'security') { view = 'settings'; switchSettingsTab('security'); }
     currentView = view;
-    ['tasks', 'wish', 'tvbox', 'sources', 'security'].forEach(v => {
-      $(`view-${v}`).classList.toggle('hidden', v !== view);
-      $(`view-${v}`).classList.toggle('active', v === view);
+    ['discover', 'tvbox', 'tasks', 'settings'].forEach(v => {
+      const el = $(`view-${v}`);
+      if (!el) return;
+      el.classList.toggle('hidden', v !== view);
+      el.classList.toggle('active', v === view);
     });
     document.querySelectorAll('.nav-item').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.view === view);
     });
-    if (view === 'wish') {
+    if (view === 'discover') {
       loadWishMetaAndHistory().catch(() => {});
+      ensureRecent4KLoaded(false).catch(() => {});
     } else if (view === 'tvbox') {
-      loadTVBoxState().catch(() => {});
-    } else if (view === 'sources') {
-      loadQuarkStatusCard().catch(() => {});
+      switchTVTab(currentTVTab);
+    } else if (view === 'settings') {
+      switchSettingsTab(currentSettingsTab);
     }
   }
 
@@ -223,6 +271,23 @@
     $('emby-key').value = config.emby?.api_key || '';
 
     $('server-listen').value = config.server?.listen || ':8080';
+
+    const n = config.notify || {};
+    const d4 = n.daily_4k || {};
+    $('notify-public-url').value = n.public_url || location.origin;
+    $('notify-bark-url').value = n.bark_url || '';
+    $('notify-on-ingest').checked = n.notify_on_ingest !== false;
+    $('notify-serverchan-keys').value = n.serverchan_keys || '';
+    $('notify-wecom-webhook').value = n.wecom_webhook || '';
+    $('notify-pushplus-token').value = n.pushplus_token || '';
+    $('notify-pushplus-topic').value = n.pushplus_topic || '';
+    $('daily4k-enable').checked = d4.enable !== false;
+    $('daily4k-time').value = d4.time || '09:00';
+    $('daily4k-days').value = String(d4.days || 30);
+    $('daily4k-year-scope').value = d4.year_scope || 'thisyear';
+    $('daily4k-min-rating').value = String(d4.min_rating === undefined || d4.min_rating === 0 ? 6.0 : (d4.min_rating < 0 ? 0 : d4.min_rating));
+    $('daily4k-hide-local').checked = d4.hide_local !== false;
+    $('daily4k-send-empty').checked = !!d4.send_when_empty;
   }
 
   function fillSecurityForm() {
@@ -311,8 +376,9 @@
     $('kpi-dist').textContent = `OpenList ${openCount} · 115 ${treeCount} · NAS ${localCount}`;
     $('kpi-running').textContent = runningCount;
     $('kpi-enabled').textContent = enabledCount;
-    $('kpi-cron').textContent = `${cronCount} 个已设置定时`;
+    if ($('kpi-cron')) $('kpi-cron').textContent = `${cronCount} 个已设置定时`;
     $('kpi-failed').textContent = failedCount;
+    $('kpi-failed-wrap')?.classList.toggle('has-err', failedCount > 0);
   }
 
   function renderTasks() {
@@ -352,115 +418,92 @@
       let statusHTML = '<span class="status-line">尚未运行</span>';
       if (t.running) {
         const modeText = t.sub_backfill
-          ? '存量中文字幕补全中…'
-          : (t.full_scan ? '强制全量重扫中…' : (t.dir_diff ? '目录对比增量扫描中…' : '正在扫描并生成…'));
+          ? '补全中文字幕中…'
+          : (t.full_scan ? '全量重扫中…' : (t.dir_diff ? '增量扫描中…' : '扫描中…'));
+        const parts = [];
+        if (s.scanned) parts.push(`视频 ${s.scanned}`);
+        if (!t.sub_backfill && s.created) parts.push(`新增 ${s.created}`);
+        if (s.sub_downloaded) parts.push(`中字 ${s.sub_downloaded}`);
+        if (s.failed) parts.push(`失败 ${s.failed}`);
         statusHTML = `<span class="status-line is-running">
           <span class="spinner"></span>
           <strong>${esc(modeText)}</strong>
-          ${s.dirs_scanned ? `<span class="stat-pill">已检目录 ${s.dirs_scanned}</span>` : ''}
-          ${s.dirs_skipped ? `<span class="stat-pill ok">未变跳过 ${s.dirs_skipped}</span>` : ''}
-          <span class="stat-pill">视频 ${s.scanned ?? 0}</span>
-          ${!t.sub_backfill ? `<span class="stat-pill ${s.created ? 'ok' : ''}">新增 ${s.created ?? 0}</span>` : ''}
-          ${s.downloaded ? `<span class="stat-pill">伴生 ${s.downloaded}</span>` : ''}
-          ${(s.sub_downloaded || t.sub_backfill) ? `<span class="stat-pill ${s.sub_downloaded ? 'ok' : ''}">在线中字 ${s.sub_downloaded ?? 0}</span>` : ''}
-          ${s.filtered ? `<span class="stat-pill warn">过滤 ${s.filtered}</span>` : ''}
-          ${s.failed ? `<span class="stat-pill err">失败 ${s.failed}</span>` : ''}
+          ${parts.length ? `<span>${esc(parts.join(' · '))}</span>` : ''}
         </span>`;
       } else if (t.last_error) {
         statusHTML = `<span class="status-line err">上次失败：${esc(t.last_error)}</span>`;
       } else if (t.last_end) {
-        statusHTML = `<span class="status-line">
-          <span>上次 ${esc(fmtTime(t.last_end))}</span>
-          ${s.dirs_skipped ? `<span class="stat-pill ok">跳过未变目录 ${s.dirs_skipped}</span>` : ''}
-          <span class="stat-pill">扫描 ${s.scanned ?? 0}</span>
-          <span class="stat-pill ${s.created ? 'ok' : ''}">新增 ${s.created ?? 0}</span>
-          <span class="stat-pill">跳过 ${s.skipped ?? 0}</span>
-          ${s.sub_downloaded ? `<span class="stat-pill ok">在线中字 ${s.sub_downloaded}</span>` : ''}
-          ${s.filtered ? `<span class="stat-pill warn">过滤 ${s.filtered}</span>` : ''}
-          ${s.deleted ? `<span class="stat-pill">删除 ${s.deleted}</span>` : ''}
-          ${s.downloaded ? `<span class="stat-pill">伴生 ${s.downloaded}</span>` : ''}
-          ${s.baseline_skipped ? `<span class="stat-pill">基线跳过 ${s.baseline_skipped}</span>` : ''}
-          ${s.failed ? `<span class="stat-pill err">失败 ${s.failed}</span>` : ''}
-        </span>`;
+        const parts = [`上次 ${fmtTime(t.last_end)}`];
+        if (s.created) parts.push(`新增 ${s.created}`);
+        if (s.sub_downloaded) parts.push(`中字 ${s.sub_downloaded}`);
+        if (s.skipped) parts.push(`跳过 ${s.skipped}`);
+        if (s.failed) parts.push(`失败 ${s.failed}`);
+        if (t.next_run) parts.push(`下次 ${fmtShortTime(t.next_run)}`);
+        statusHTML = `<span class="status-line">${esc(parts.join(' · '))}</span>`;
       }
 
+      // 空闲时收起实时日志预览，只在运行中展开，大幅减少视觉噪声
       let liveActivityHTML = '';
       const recents = Array.isArray(t.recent_events) ? t.recent_events : [];
-      if (t.running || recents.length > 0) {
-        const curLine = t.running && t.current_dir
+      if (t.running) {
+        const curLine = t.current_dir
           ? `<div class="live-cur-dir">正在检查：<code>${esc(t.current_dir)}</code></div>`
           : '';
-        const itemsHTML = recents.slice(-5).map(ev => {
+        const itemsHTML = recents.slice(-4).map(ev => {
           const b = EVENT_BADGE[ev.kind] || EVENT_BADGE.info;
           return `<div class="live-ev-row">
             <span class="live-ev-time">${esc(fmtShortTime(ev.time))}</span>
             <span class="badge ${b.cls}">${esc(b.label)}</span>
             <code class="live-ev-path">${esc(ev.path || '—')}</code>
-            ${ev.detail ? `<span class="live-ev-detail">${esc(ev.detail)}</span>` : ''}
           </div>`;
         }).join('');
         if (curLine || itemsHTML) {
-          liveActivityHTML = `<div class="task-live-box">
-            ${curLine}
-            ${itemsHTML ? `<div class="live-ev-list">${itemsHTML}</div>` : ''}
-          </div>`;
+          liveActivityHTML = `<div class="task-live-box">${curLine}${itemsHTML ? `<div class="live-ev-list">${itemsHTML}</div>` : ''}</div>`;
         }
       }
 
-      const extraMeta = [];
-      if (srcType === 'tree_115') {
-        extraMeta.push(`目录树：<code>${esc(t.tree_file)}</code>`);
-        if (t.mode === 'http_url' && t.public_url) extraMeta.push(`HTTP 前缀：<code>${esc(t.public_url)}</code>`);
-        if (t.mode === 'path_replace') extraMeta.push(`前缀替换：<code>${esc(t.url_prefix || t.source_dir)} → ${esc(t.prefix_to || '（去除）')}</code>`);
-      } else if (srcType === 'local_fs') {
-        if (t.mode === 'http_url' && t.public_url) extraMeta.push(`HTTP 前缀：<code>${esc(t.public_url)}</code>`);
-        if (t.mode === 'path_replace') extraMeta.push(`前缀替换：<code>${esc(t.url_prefix || t.source_dir)} → ${esc(t.prefix_to || '（去除）')}</code>`);
-        if (t.sentinel_file) extraMeta.push(`哨兵：<code>${esc(t.sentinel_file)}</code>`);
-      } else {
-        if (t.mode === 'path_replace') extraMeta.push(`前缀替换：<code>${esc(t.url_prefix)} → ${esc(t.prefix_to || '（去除）')}</code>`);
-        if (t.mode === 'alist_url' && t.public_url) extraMeta.push(`公网地址：<code>${esc(t.public_url)}</code>`);
-      }
-      if (t.exclude_patterns?.length) extraMeta.push(`排除规则：<code>${esc(t.exclude_patterns.join(', '))}</code>`);
-      if (t.next_run) extraMeta.push(`下次定时：${esc(fmtTime(t.next_run))}`);
-
       const runBtnLabel = (srcType === 'openlist' && t.dir_diff) ? '增量运行' : '运行';
-      const fullRunBtn = (srcType === 'openlist' && t.dir_diff)
-        ? `<button type="button" class="btn ghost sm" data-run-full="${esc(t.id)}" title="忽略目录时间快照，强制全量扫描并刷新快照" ${t.running || t.enabled === false ? 'disabled' : ''}>全量重扫</button>`
-        : '';
+      const isOff = t.enabled === false;
+      const disabledAttr = (t.running || isOff) ? 'disabled' : '';
+      const keyTags = [];
+      if (isOff) {
+        keyTags.push('<span class="badge red">已禁用</span>');
+      } else {
+        if (t.cron) keyTags.push(`<span class="badge gray" title="Cron: ${esc(t.cron)}">定时</span>`);
+        if (srcType === 'openlist' && t.dir_diff) keyTags.push('<span class="badge green">增量</span>');
+        if (t.auto_subtitle?.enable) keyTags.push('<span class="badge gray">自动中字</span>');
+      }
 
-      return `<article class="task ${t.enabled === false ? 'is-disabled' : ''}">
+      return `<article class="task ${isOff ? 'is-disabled' : ''}">
         <div class="task-head">
           <span class="name">${esc(t.name || t.id)}</span>
-          ${t.name && t.name !== t.id ? `<span class="task-id">${esc(t.id)}</span>` : ''}
           <span class="badge src-${esc(srcType)}">${esc(SOURCE_LABEL[srcType] || srcType)}</span>
-          <span class="badge">${esc(MODE_LABEL[t.mode] || t.mode)}</span>
-          ${t.enabled === false ? '<span class="badge red">已禁用</span>' : ''}
-          ${t.cron ? `<span class="badge amber">定时 ${esc(t.cron)}</span>` : '<span class="badge gray">仅手动</span>'}
-          ${srcType === 'openlist' && t.dir_diff ? `<span class="badge green">目录对比增量 L${esc(t.dir_diff_depth || 1)}</span>` : ''}
-          ${t.min_video_size_mb > 0 ? `<span class="badge gray">≥ ${esc(t.min_video_size_mb)} MB</span>` : ''}
-          ${t.only_new ? '<span class="badge gray">仅新增</span>' : ''}
-          ${t.sync_delete ? '<span class="badge gray">同步删除</span>' : ''}
-          ${t.overwrite ? '<span class="badge gray">覆盖</span>' : ''}
-          ${t.download?.enable ? '<span class="badge gray">伴生本地化</span>' : ''}
-          ${t.auto_subtitle?.enable ? `<span class="badge green">自动中字${t.auto_subtitle.backfill ? '+存量补全' : ''}</span>` : ''}
+          ${keyTags.join('')}
         </div>
-        <div class="task-paths">
-          <div>源目录：<code>${esc(t.source_dir)}</code></div>
-          <div>输出到：<code>${esc(t.target_dir)}</code></div>
+        <div class="task-path-line">
+          <code>${esc(t.source_dir)}</code>
+          <span>→</span>
+          <code>${esc(t.target_dir)}</code>
         </div>
-        ${extraMeta.length ? `<div class="task-meta">${extraMeta.map(x => `<span>${x}</span>`).join('')}</div>` : ''}
         ${liveActivityHTML}
         <div class="task-foot">
           ${statusHTML}
           <div class="task-actions">
-            <button type="button" class="btn ghost sm" data-run="${esc(t.id)}" ${t.running || t.enabled === false ? 'disabled' : ''}>${runBtnLabel}</button>
-            ${fullRunBtn}
-            <button type="button" class="btn ghost sm" data-subfill="${esc(t.id)}" title="盘点本地无字幕 STRM 并在线匹配中文字幕（按住 Shift 点击可忽略冷却缓存强制重试）" ${t.running || t.enabled === false ? 'disabled' : ''}>补全字幕</button>
-            <button type="button" class="btn ghost sm" data-logs="${esc(t.id)}">更新明细</button>
-            <button type="button" class="btn ghost sm" data-toggle="${esc(t.id)}">${t.enabled === false ? '启用' : '禁用'}</button>
-            <button type="button" class="btn ghost sm" data-edit="${esc(t.id)}">编辑</button>
-            <button type="button" class="btn ghost sm" data-copy="${esc(t.id)}">复制</button>
-            <button type="button" class="btn danger sm" data-del="${esc(t.id)}">删除</button>
+            <button type="button" class="btn ghost sm" data-run="${esc(t.id)}" ${disabledAttr}>${runBtnLabel}</button>
+            <button type="button" class="btn ghost sm" data-logs="${esc(t.id)}">日志</button>
+            <div class="task-more-wrap">
+              <button type="button" class="btn ghost sm" data-task-more title="更多操作" aria-label="更多操作">···</button>
+              <div class="task-more-menu">
+                ${(srcType === 'openlist' && t.dir_diff) ? `<button type="button" class="task-more-item" data-run-full="${esc(t.id)}" ${disabledAttr}>全量重扫</button>` : ''}
+                <button type="button" class="task-more-item" data-subfill="${esc(t.id)}" ${disabledAttr}>补全中文字幕</button>
+                <div class="task-more-sep"></div>
+                <button type="button" class="task-more-item" data-edit="${esc(t.id)}">编辑任务</button>
+                <button type="button" class="task-more-item" data-copy="${esc(t.id)}">复制任务</button>
+                <button type="button" class="task-more-item" data-toggle="${esc(t.id)}">${isOff ? '启用任务' : '禁用任务'}</button>
+                <div class="task-more-sep"></div>
+                <button type="button" class="task-more-item danger" data-del="${esc(t.id)}">删除任务</button>
+              </div>
+            </div>
           </div>
         </div>
       </article>`;
@@ -715,7 +758,7 @@
     }, 12000);
     wishPollTimer = setInterval(() => {
       const hasActive = wishHistory.some(w => w.status === 'downloading' || w.status === 'scanning' || w.status === 'refreshing');
-      if (currentView === 'wish' && hasActive) {
+      if ((currentView === 'discover' || $('queue-mask')?.classList.contains('show')) && hasActive) {
         refreshWishList().catch(() => {});
       }
     }, 4000);
@@ -740,23 +783,66 @@
     failed: { label: '失败', cls: 'red' },
   };
 
+  function shortTargetLabel(t) {
+    const raw = String(t?.label || t?.source_path || '').trim();
+    const stripped = raw.replace(/\s*\(\/[^)]*\)\s*$/, '').trim();
+    if (stripped && stripped.length <= 18) return stripped;
+    const seg = String(t?.source_path || '').split('/').filter(Boolean).pop();
+    return seg || stripped || raw;
+  }
+
+  function pickDefaultTargetIdx(kind, mediaType) {
+    if (!wishTargets.length) return -1;
+    const isQuark = kind === 'quark';
+    const pool = wishTargets
+      .map((t, i) => ({ t, i }))
+      .filter(({ t }) => (isQuark ? t.cloud === 'quark' : t.cloud !== 'quark'));
+    if (!pool.length) return 0;
+    if (!isQuark) {
+      if (mediaType === 'tv') {
+        const tv = pool.find(({ t }) => /tv|剧|综艺|动漫|anime/i.test((t.task_id || '') + ' ' + (t.label || '')));
+        if (tv) return tv.i;
+      } else if (mediaType === 'movie') {
+        const mv = pool.find(({ t }) => /movie|电影/i.test((t.task_id || '') + ' ' + (t.label || '')));
+        if (mv) return mv.i;
+      }
+    }
+    return pool[0].i;
+  }
+
+  function buildItemTargetSelectHTML(kind, mediaType) {
+    if (!wishTargets.length) {
+      return '<select class="item-target-select" aria-label="存放位置" disabled><option value="">未配置目录</option></select>';
+    }
+    const isQuark = kind === 'quark';
+    let pool = wishTargets
+      .map((t, i) => ({ t, i }))
+      .filter(({ t }) => (isQuark ? t.cloud === 'quark' : t.cloud !== 'quark'));
+    if (!pool.length) pool = wishTargets.map((t, i) => ({ t, i }));
+    const defIdx = pickDefaultTargetIdx(kind, mediaType);
+    const opts = pool.map(({ t, i }) =>
+      `<option value="${i}"${i === defIdx ? ' selected' : ''} title="${esc(t.label)}">${esc(shortTargetLabel(t))}</option>`
+    ).join('');
+    return `<select class="item-target-select" aria-label="存放位置" title="选择存放位置">${opts}</select>`;
+  }
+
   function populateTargetSelects() {
     const html = wishTargets.map((t, i) =>
       `<option value="${i}">${esc(t.label)}</option>`
     ).join('');
-    $('wish-target').innerHTML = html || '<option value="">请先配置 115 任务</option>';
-    $('paste-target').innerHTML = html || '<option value="">请先配置 115 任务</option>';
-  }
-
-  function autoPickWishTarget(mediaType) {
-    if (wishTargetTouched || !wishTargets.length) return;
-    let idx = -1;
-    if (mediaType === 'tv') {
-      idx = wishTargets.findIndex(t => /tv|剧/i.test(t.task_id + ' ' + t.label));
-    } else if (mediaType === 'movie') {
-      idx = wishTargets.findIndex(t => /movie|电影/i.test(t.task_id + ' ' + t.label));
+    const pasteEl = $('paste-target');
+    if (pasteEl) {
+      const prev = pasteEl.value;
+      pasteEl.innerHTML = html || '<option value="">请先配置 115 任务</option>';
+      if (prev && wishTargets[parseInt(prev, 10)]) {
+        pasteEl.value = prev;
+      } else {
+        const defIdx = pickDefaultTargetIdx('115', 'movie');
+        if (defIdx >= 0) pasteEl.value = String(defIdx);
+      }
     }
-    if (idx >= 0) $('wish-target').value = String(idx);
+    if (recent4kData) renderRecent4K();
+    if (wishSearchData) renderWishSearchResults();
   }
 
   async function loadWishMetaAndHistory() {
@@ -767,29 +853,24 @@
     wishTargets = Array.isArray(tData.targets) ? tData.targets : [];
     populateTargetSelects();
 
-    const pills = [];
+    const parts = [];
     if (tData.quota?.size) {
-      pills.push(`<span class="badge green">115 剩余 ${esc(tData.quota.size)}</span>`);
+      parts.push(`<span class="health-item ok">115 剩余 ${esc(tData.quota.size)}</span>`);
     } else if (tData.quota_error) {
-      pills.push(`<span class="badge red" title="${esc(tData.quota_error)}">115 未就绪</span>`);
+      parts.push(`<span class="health-action" title="${esc(tData.quota_error)}">115 未就绪</span>`);
     }
     if (tData.quark_tv?.healthy) {
-      pills.push(`<button type="button" class="badge green badge-btn" data-open-quark-qr title="点击可重新扫码刷新夸克 302 登录">夸克 302 已就绪</button>`);
+      parts.push(`<span class="health-item ok">夸克 302 正常</span>`);
     } else {
-      pills.push(`<button type="button" class="badge amber badge-btn" data-open-quark-qr title="点击扫码登录夸克 QuarkTV 302">⚠ 夸克 302 未登录（点此扫码）</button>`);
+      parts.push(`<button type="button" class="health-action" data-open-quark-qr>夸克 302 未登录 · 扫码</button>`);
     }
-    if (tData.quark_cookie_set) {
-      pills.push(`<button type="button" class="badge green badge-btn" data-open-quark-webqr title="已开启 12 小时自动续期；点击可重新扫码刷新网页 Cookie">夸克一键秒存已就绪</button>`);
-    } else {
-      pills.push(`<button type="button" class="badge amber badge-btn" data-open-quark-webqr title="点击扫码自动获取网页 Cookie 并开启自动续期">📱 扫码开启夸克秒存</button>`);
+    if (!tData.quark_cookie_set) {
+      parts.push(`<button type="button" class="health-action" data-open-quark-webqr>扫码开启夸克秒存</button>`);
     }
-    pills.push(tData.pansou_configured
-      ? '<span class="badge src-openlist">PanSou 中文聚合已接通</span>'
-      : '<span class="badge gray">PanSou 未配置</span>');
-    pills.push(tData.emby_configured
-      ? '<span class="badge green">Emby 自动刷新已启用</span>'
-      : '<span class="badge gray">Emby 未配置</span>');
-    $('wish-status-pills').innerHTML = pills.join('');
+    if (tData.emby_configured) {
+      parts.push(`<span class="health-item ok">Emby 自动刷新</span>`);
+    }
+    $('wish-status-pills').innerHTML = parts.join('<span class="muted">·</span>');
 
     wishHistory = Array.isArray(list) ? list : [];
     renderWishHistory();
@@ -808,40 +889,38 @@
     const metaEl = $('wish-meta-box');
     const titleLine = [meta?.title, meta?.original_title && meta.original_title !== meta.title ? `(${meta.original_title})` : '', meta?.year ? `[${meta.year}]` : ''].filter(Boolean).join(' ');
     const existHTML = meta?.existing_local?.length
-      ? `<div class="wish-dup-alert">⚠️ 本地媒体库疑似已有同名资源：${meta.existing_local.map(x => `<code>${esc(x)}</code>`).join(' ')}</div>`
-      : '<div class="muted" style="font-size:12px">本地媒体库查重：暂未发现同名条目，可放心下载。</div>';
+      ? `<div class="wish-dup-alert">本地媒体库疑似已有：${meta.existing_local.map(x => `<code>${esc(x)}</code>`).join(' ')}</div>`
+      : '';
     const warnHTML = warnings.length
-      ? `<div class="muted" style="font-size:11.5px;margin-top:4px">部分源提示：${esc(warnings.join(' · '))}</div>`
+      ? `<div class="muted" style="font-size:11.5px;margin-top:2px">部分源提示：${esc(warnings.join(' · '))}</div>`
       : '';
 
     metaEl.innerHTML = `
       <div class="wish-meta-top">
         <strong>${esc(titleLine || meta?.query || '')}</strong>
         ${meta?.imdb_id ? `<span class="badge src-openlist">${esc(meta.imdb_id)}</span>` : ''}
-        ${meta?.media_type ? `<span class="badge gray">${meta.media_type === 'tv' ? '剧集' : '电影'}</span>` : ''}
-        <span class="muted" style="font-size:12px;margin-left:auto">耗时 ${(elapsed_ms / 1000).toFixed(1)}s · 共 ${results.length} 条去重结果</span>
+        <span class="muted" style="font-size:12px;margin-left:auto">${(elapsed_ms / 1000).toFixed(1)}s · ${results.length} 条</span>
       </div>
       ${existHTML}
       ${warnHTML}
     `;
     metaEl.classList.remove('hidden');
 
-    // 更新筛选计数
     document.querySelectorAll('#wish-source-filters .pill').forEach(p => {
       const k = p.dataset.wsrc;
-      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K 秒存', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV 美剧', mikan: '蜜柑动漫' };
+      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑' };
       const cnt = k === 'all' ? results.length : (source_counts[k] || 0);
       p.textContent = `${baseLabels[k] || k} (${cnt})`;
       p.classList.toggle('active', k === wishSourceFilter);
     });
 
     const visible = wishSourceFilter === 'all' ? results : results.filter(r => r.source_group === wishSourceFilter);
-    $('wish-result-summary').textContent = `当前显示 ${visible.length} 条（已自动过滤枪版并按画质/秒存/热度排序）`;
+    $('wish-result-summary').textContent = `显示 ${visible.length} 条结果（已过滤枪版，优先画质与秒存）`;
     $('wish-results-wrap').classList.remove('hidden');
 
     const box = $('wish-results-list');
     if (!visible.length) {
-      box.innerHTML = '<div class="logs-empty">该分类下暂无结果，可切换「全部」或点击上方「去 SkrBT 网页搜」后通过「直贴磁力 / 115链」推送。</div>';
+      box.innerHTML = '<div class="logs-empty">该分类下暂无结果，可切换「全部」或通过「直贴链接」提交。</div>';
       return;
     }
 
@@ -849,20 +928,28 @@
       const is115 = r.kind === '115';
       const isQuark = r.kind === 'quark';
       const isInstant = is115 || isQuark;
-      const actionLabel = isQuark ? '一键秒存夸克' : (is115 ? '一键秒存 115' : '推送 115 离线');
+      const actionLabel = isQuark ? '秒存夸克' : (is115 ? '秒存 115' : '离线 115');
+      const specBits = [];
+      if (r.quality) specBits.push(r.quality);
+      if (r.size_text) specBits.push(r.size_text);
+      if (r.seeders > 0) specBits.push(`做种 ${r.seeders}`);
+      for (const tg of (r.tags || [])) {
+        if (tg === '115 0秒秒存' || tg === '夸克 302秒存') continue;
+        specBits.push(tg);
+        if (specBits.length >= 5) break;
+      }
+      if (r.publish_time) specBits.push(r.publish_time.slice(5));
+      const mediaHint = meta?.media_type || $('wish-cat')?.value || 'all';
       return `<div class="wish-res-item ${isInstant ? 'is-115' : ''}">
         <div class="wish-res-main">
           <div class="wish-res-title">${esc(r.title)}</div>
-          <div class="wish-res-meta">
-            <span class="badge ${isQuark ? 'src-tree' : (is115 ? 'green' : 'src-openlist')}">${esc(r.source)}</span>
-            ${r.quality ? `<span class="badge amber">${esc(r.quality)}</span>` : ''}
-            ${r.size_text ? `<span class="stat-pill">${esc(r.size_text)}</span>` : ''}
-            ${r.seeders > 0 ? `<span class="stat-pill ok">做种 ${r.seeders}</span>` : ''}
-            ${(r.tags || []).map(tg => `<span class="badge gray">${esc(tg)}</span>`).join('')}
-            ${r.publish_time ? `<span class="muted" style="font-size:11.5px">${esc(r.publish_time)}</span>` : ''}
+          <div class="r4k-spec-line">
+            <span class="r4k-src-tag ${isQuark ? 'tpb' : (is115 ? 'pan115' : 'cn_magnet')}">${esc(r.source)}</span>
+            ${specBits.length ? `<span>${esc(specBits.join(' · '))}</span>` : ''}
           </div>
         </div>
         <div class="wish-res-actions">
+          ${buildItemTargetSelectHTML(r.kind, mediaHint)}
           <button type="button" class="btn ${isInstant ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
           <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制链接">复制</button>
         </div>
@@ -871,9 +958,17 @@
   }
 
   function renderWishHistory() {
+    const activeCnt = wishHistory.filter(w => w.status === 'downloading' || w.status === 'scanning' || w.status === 'refreshing').length;
+    const badgeEl = $('queue-count-badge');
+    if (badgeEl) {
+      badgeEl.textContent = String(wishHistory.length);
+      badgeEl.classList.toggle('active', activeCnt > 0);
+    }
+    $('queue-active-dot')?.classList.toggle('hidden', activeCnt === 0);
+
     const box = $('wish-history-list');
     if (!wishHistory.length) {
-      box.innerHTML = '<div class="logs-empty">暂无许愿记录，在上方输入片名搜索或直贴链接即可开始。</div>';
+      box.innerHTML = '<div class="logs-empty">暂无入库记录，在「影视发现」中选片或直贴链接即可开始。</div>';
       return;
     }
     box.innerHTML = wishHistory.map(w => {
@@ -911,6 +1006,205 @@
     }).join('');
   }
 
+  // --- 近期 4K 电影发现 ---
+  async function ensureRecent4KLoaded(forceRefresh = false) {
+    if (recent4kLoading) return;
+    if (!wishTargets.length) {
+      try {
+        const tData = await api('/api/wish/targets');
+        wishTargets = Array.isArray(tData.targets) ? tData.targets : [];
+        populateTargetSelects();
+      } catch (_) {}
+    }
+    const days = parseInt($('r4k-days')?.value || '30', 10) || 30;
+    if (!forceRefresh && recent4kData && recent4kData.days === days) {
+      renderRecent4K();
+      return;
+    }
+    recent4kLoading = true;
+    const btn = $('btn-r4k-refresh');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '刷新中…';
+    }
+    $('r4k-meta-bar').textContent = `正在拉取最近 ${days} 天三大源 4K 电影与豆瓣评分…`;
+    if (!recent4kData) {
+      $('r4k-list').innerHTML = `<div class="logs-empty" style="grid-column:1/-1"><span class="spinner" style="margin-right:8px"></span>正在聚合近 ${days} 天 4K 电影并匹配豆瓣评分…</div>`;
+    }
+    try {
+      recent4kData = await api(`/api/wish/recent4k?days=${days}&refresh=${forceRefresh ? '1' : '0'}`);
+      renderRecent4K();
+      if (forceRefresh) {
+        toast(`已刷新：共获取 ${recent4kData.items?.length || 0} 条 4K 电影`);
+      }
+    } catch (err) {
+      $('r4k-meta-bar').textContent = '加载失败：' + err.message;
+      toast('拉取 4K 电影失败：' + err.message, true);
+    } finally {
+      recent4kLoading = false;
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = '↻ 刷新';
+      }
+    }
+  }
+
+  function renderRecent4K() {
+    if (!recent4kData) return;
+    const { items = [], warnings = [], generated_at, from_cache, elapsed_ms = 0, days = 30 } = recent4kData;
+
+    const yearScope = $('r4k-year-scope')?.value || 'thisyear';
+    const curYear = new Date().getFullYear();
+    const matchYearScope = it => {
+      if (yearScope === 'all') return true;
+      const y = parseInt(it.year || '0', 10) || 0;
+      if (yearScope === 'thisyear') return y >= curYear;
+      // recent2y: 近两年新片（保留年份未识别但近期上传的新片，过滤明显老片如 19xx/200x/201x）
+      return y === 0 || y >= curYear - 1;
+    };
+
+    const minRating = parseFloat($('r4k-min-rating')?.value || '0') || 0;
+    const sortBy = $('r4k-sort')?.value || 'date';
+    const kw = ($('r4k-filter-q')?.value || '').trim().toLowerCase();
+    const hideLocal = !!$('r4k-hide-local')?.checked;
+
+    const yearScopedItems = items.filter(matchYearScope);
+    const localFilteredItems = hideLocal
+      ? yearScopedItems.filter(it => !it.existing_local?.length)
+      : yearScopedItems;
+    const hiddenLocalCnt = yearScopedItems.length - localFilteredItems.length;
+
+    const scopedCounts = { pan115: 0, cn_magnet: 0, tpb: 0 };
+    for (const it of localFilteredItems) {
+      if (scopedCounts[it.source_group] !== undefined) scopedCounts[it.source_group]++;
+    }
+
+    const baseLabels = { all: '全部', pan115: '115 秒存', cn_magnet: '中文磁力', tpb: '海盗湾' };
+    document.querySelectorAll('#r4k-source-filters .pill').forEach(p => {
+      const k = p.dataset.r4kSrc;
+      const cnt = k === 'all' ? localFilteredItems.length : (scopedCounts[k] || 0);
+      p.textContent = `${baseLabels[k] || k} (${cnt})`;
+      p.classList.toggle('active', k === recent4kSourceFilter);
+    });
+
+    const filtered = localFilteredItems.filter(it => {
+      if (recent4kSourceFilter !== 'all' && it.source_group !== recent4kSourceFilter) return false;
+      if (minRating > 0 && Number(it.douban_rating || 0) < minRating) return false;
+      if (kw) {
+        const hay = [it.movie_title, it.original_title, it.title, it.source, it.year, ...(it.tags || []), ...(it.douban_genres || [])]
+          .join(' ')
+          .toLowerCase();
+        if (!hay.includes(kw)) return false;
+      }
+      return true;
+    });
+
+    filtered.sort((a, b) => {
+      if (sortBy === 'rating') {
+        const ra = Number(a.douban_rating || 0), rb = Number(b.douban_rating || 0);
+        if (rb !== ra) return rb - ra;
+        return (b.publish_unix || 0) - (a.publish_unix || 0);
+      }
+      if (sortBy === 'score') {
+        if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+        return Number(b.douban_rating || 0) - Number(a.douban_rating || 0);
+      }
+      if (sortBy === 'seeders') {
+        if ((b.seeders || 0) !== (a.seeders || 0)) return (b.seeders || 0) - (a.seeders || 0);
+        return (b.publish_unix || 0) - (a.publish_unix || 0);
+      }
+      // date: 最新上架优先，同日按豆瓣评分与年份倒序
+      if ((b.publish_unix || 0) !== (a.publish_unix || 0)) return (b.publish_unix || 0) - (a.publish_unix || 0);
+      if (Number(b.douban_rating || 0) !== Number(a.douban_rating || 0)) return Number(b.douban_rating || 0) - Number(a.douban_rating || 0);
+      return (parseInt(b.year || '0', 10) || 0) - (parseInt(a.year || '0', 10) || 0);
+    });
+
+    const ratedCnt = filtered.filter(x => Number(x.douban_rating || 0) > 0).length;
+    const oldRemasterCnt = items.length - yearScopedItems.length;
+    const yearLabel = yearScope === 'thisyear' ? `${curYear}新片` : (yearScope === 'recent2y' ? `${curYear - 1}–${curYear}新片` : '全部年份');
+    const summaryParts = [`近 ${days} 天`, yearLabel, `${filtered.length} 部`];
+    if (ratedCnt > 0) summaryParts.push(`${ratedCnt} 部含豆瓣分`);
+    if (hiddenLocalCnt > 0) summaryParts.push(`已隐藏 ${hiddenLocalCnt} 部已有`);
+    if (oldRemasterCnt > 0) summaryParts.push(`另有 ${oldRemasterCnt} 部老片洗版`);
+    const cacheText = from_cache
+      ? `缓存 ${fmtShortTime(generated_at)}`
+      : `${(elapsed_ms / 1000).toFixed(1)}s`;
+    $('r4k-meta-bar').innerHTML = `<span>${esc(summaryParts.join(' · '))}</span><span>${esc(cacheText)}</span>`;
+
+    const hasCustomFilter = days !== 30 || yearScope !== 'thisyear' || minRating > 0 || sortBy !== 'date' || !!kw || !hideLocal;
+    $('btn-r4k-toggle-filters')?.classList.toggle('has-filter', hasCustomFilter);
+
+    const warnEl = $('r4k-warnings');
+    if (warnings.length) {
+      warnEl.textContent = '部分源提示：' + warnings.join(' · ');
+      warnEl.classList.remove('hidden');
+    } else {
+      warnEl.classList.add('hidden');
+    }
+
+    const box = $('r4k-list');
+    if (!filtered.length) {
+      box.innerHTML = '<div class="logs-empty" style="grid-column:1/-1">当前筛选下暂无 4K 电影，点「筛选 ▾」放宽条件或切「全部年份」查看。</div>';
+      return;
+    }
+
+    const shortSrcLabel = { pan115: '115 秒存', cn_magnet: '中文磁力', tpb: '海盗湾' };
+    box.innerHTML = filtered.map(it => {
+      const is115 = it.kind === '115';
+      const rating = Number(it.douban_rating || 0);
+      const rCls = rating >= 7.5 ? 'high' : (rating >= 6.0 ? 'mid' : 'low');
+      const votesTip = it.douban_votes ? `豆瓣 ${rating.toFixed(1)}（${it.douban_votes.toLocaleString()} 人评价）` : '豆瓣电影评分';
+      const actionLabel = is115 ? '秒存 115' : '离线 115';
+      const rawPoster = it.poster_url || '';
+      const posterSrc = rawPoster && /doubanio\.com/i.test(rawPoster)
+        ? `/api/wish/poster?u=${encodeURIComponent(rawPoster)}`
+        : rawPoster;
+      const posterHTML = posterSrc
+        ? `<img class="r4k-poster" src="${esc(posterSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="r4k-poster-empty" style="display:none"><span>4K</span><small>UHD</small></div>`
+        : `<div class="r4k-poster-empty"><span>4K</span><small>UHD</small></div>`;
+      const ratingPill = rating > 0
+        ? (it.douban_url
+          ? `<a class="r4k-rating-pill ${rCls}" href="${esc(it.douban_url)}" target="_blank" rel="noopener noreferrer" title="${esc(votesTip)}">★ ${rating.toFixed(1)}</a>`
+          : `<span class="r4k-rating-pill ${rCls}" title="${esc(votesTip)}">★ ${rating.toFixed(1)}</span>`)
+        : '';
+
+      const specBits = [];
+      for (const tg of (it.tags || [])) {
+        if (tg === '115 0秒秒存' || tg === 'VIP认证') continue;
+        specBits.push(tg);
+        if (specBits.length >= 2) break;
+      }
+      if (it.size_text) specBits.push(it.size_text);
+      if (it.seeders > 0) specBits.push(`做种 ${it.seeders}`);
+      if (it.publish_time) specBits.push(it.publish_time.slice(5));
+
+      return `<article class="r4k-card">
+        <div class="r4k-poster-wrap">
+          ${posterHTML}
+          ${ratingPill}
+        </div>
+        <div class="r4k-body">
+          <div class="r4k-title-row">
+            <span class="r4k-movie-name">${esc(it.movie_title || it.title)}</span>
+            ${it.year ? `<span class="r4k-year">${esc(it.year)}</span>` : ''}
+            ${it.existing_local?.length ? `<span class="badge amber" title="本地疑似已有：${esc(it.existing_local.join('；'))}">已有</span>` : ''}
+          </div>
+          <div class="r4k-spec-line">
+            <span class="r4k-src-tag ${esc(it.source_group)}">${esc(shortSrcLabel[it.source_group] || it.source)}</span>
+            ${specBits.length ? `<span>${esc(specBits.join(' · '))}</span>` : ''}
+          </div>
+          <div class="r4k-raw-title" data-r4k-expand title="点击展开完整标题：${esc(it.title)}">${esc(it.title)}</div>
+          <div class="r4k-card-actions">
+            ${buildItemTargetSelectHTML(it.kind, 'movie')}
+            <button type="button" class="btn ${is115 ? 'primary' : 'ghost'} sm" data-r4k-pick="${esc(it.id)}">${actionLabel}</button>
+            <button type="button" class="btn ghost sm subtle" data-r4k-search="${esc(it.movie_title || it.title)}" title="搜该片其他源">搜同名</button>
+            <button type="button" class="btn ghost sm subtle" data-r4k-copy="${esc(it.id)}" title="复制资源链接">复制</button>
+          </div>
+        </div>
+      </article>`;
+    }).join('');
+  }
+
   // --- reality TV (TVBox 追剧) ---
   async function loadTVBoxState() {
     tvboxState = await api('/api/tvbox/state');
@@ -919,7 +1213,7 @@
     $('tvbox-autosync-limit').value = tvboxState.auto_sync?.limit || 30;
     $('tvbox-target-dir').value = tvboxState.target_dir || '/data/strm/reality TV';
     $('tvbox-proxy-mode').value = tvboxState.proxy_mode || 'proxy';
-    $('tvbox-proxy-base').value = tvboxState.proxy_base_url || 'http://192.168.2.1:15000';
+    $('tvbox-proxy-base').value = tvboxState.proxy_base_url || location.origin;
     renderTVBoxSites();
     renderTVBoxTracked();
   }
@@ -1132,6 +1426,7 @@
       }
       showMainShell(status);
       await loadAllData();
+      switchView(currentView);
       startPolling();
     } catch (e) {
       toast('初始化失败: ' + e.message, true);
@@ -1321,7 +1616,27 @@
           torznab_url: $('wish-torznab-url').value.trim(),
           torznab_key: $('wish-torznab-key').value.trim(),
         };
+        const minR = parseFloat($('daily4k-min-rating').value);
+        next.notify = {
+          public_url: $('notify-public-url').value.trim(),
+          bark_url: $('notify-bark-url').value.trim(),
+          notify_on_ingest: $('notify-on-ingest').checked,
+          serverchan_keys: $('notify-serverchan-keys').value.trim(),
+          wecom_webhook: $('notify-wecom-webhook').value.trim(),
+          pushplus_token: $('notify-pushplus-token').value.trim(),
+          pushplus_topic: $('notify-pushplus-topic').value.trim(),
+          daily_4k: {
+            enable: $('daily4k-enable').checked,
+            time: $('daily4k-time').value.trim() || '09:00',
+            days: parseInt($('daily4k-days').value, 10) || 30,
+            year_scope: $('daily4k-year-scope').value || 'thisyear',
+            min_rating: Number.isFinite(minR) ? (minR === 0 ? -1 : minR) : 6.0,
+            hide_local: $('daily4k-hide-local').checked,
+            send_when_empty: $('daily4k-send-empty').checked,
+          },
+        };
       });
+      if (currentSettingsTab === 'notify') loadDaily4KState().catch(() => {});
       toast('全局配置已保存并热加载');
     } catch (e) {
       toast(e.message, true);
@@ -1347,40 +1662,70 @@
     }
   };
 
-  // 许愿中心交互
-  $('wish-target').onchange = () => { wishTargetTouched = true; };
+  // 影视发现：统一搜索与近期 4K 切换
   $('wish-query').oninput = e => {
     const q = e.target.value.trim();
     $('wish-skrbt-link').href = q ? `https://skrbtwo.cc/search?keyword=${encodeURIComponent(q)}` : 'https://skrbtwo.cc/';
+    if (!q && !$('discover-search-panel').classList.contains('hidden')) {
+      showDiscoverMode('recent');
+    }
+  };
+  $('btn-back-recent4k').onclick = () => {
+    $('wish-query').value = '';
+    showDiscoverMode('recent');
   };
 
   $('wish-search-form').onsubmit = async e => {
     e.preventDefault();
     const query = $('wish-query').value.trim();
     if (!query) {
-      toast('请输入要许愿的片名或剧名', true);
+      showDiscoverMode('recent');
       return;
     }
+    showDiscoverMode('search');
     const btn = $('btn-wish-search');
     btn.disabled = true;
-    btn.textContent = '并发搜种中…';
+    btn.textContent = '搜种中…';
     wishSourceFilter = 'all';
     try {
       wishSearchData = await api('/api/wish/search', {
         method: 'POST',
         body: JSON.stringify({ query, category: $('wish-cat').value }),
       });
-      autoPickWishTarget(wishSearchData.meta?.media_type);
       renderWishSearchResults();
       if (!wishSearchData.results?.length) {
-        toast('未搜到结果，可尝试更换关键词或点「去 SkrBT 网页搜」直贴磁力链');
+        toast('未搜到结果，可尝试更换关键词或点「直贴链接」');
       }
     } catch (err) {
       toast('搜索失败: ' + err.message, true);
     } finally {
       btn.disabled = false;
-      btn.textContent = '搜索资源';
+      btn.textContent = '搜索';
     }
+  };
+
+  // 入库队列弹窗
+  $('btn-open-queue').onclick = () => {
+    $('queue-mask').classList.add('show');
+    refreshWishList().catch(() => {});
+  };
+  $('btn-queue-close').onclick = () => $('queue-mask').classList.remove('show');
+  $('queue-mask').onclick = e => { if (e.target === $('queue-mask')) $('queue-mask').classList.remove('show'); };
+
+  // 综艺采集源设置弹窗
+  $('btn-open-tvbox-cfg').onclick = () => {
+    $('tvbox-cfg-mask').classList.add('show');
+    if (!tvboxState) loadTVBoxState().catch(() => {});
+  };
+  $('btn-tvbox-cfg-close').onclick = () => $('tvbox-cfg-mask').classList.remove('show');
+  $('btn-tvbox-cfg-cancel').onclick = () => $('tvbox-cfg-mask').classList.remove('show');
+  $('tvbox-cfg-mask').onclick = e => { if (e.target === $('tvbox-cfg-mask')) $('tvbox-cfg-mask').classList.remove('show'); };
+
+  // 系统设置二级分组切换
+  $('settings-subtabs').onclick = e => {
+    const pill = e.target.closest('.pill');
+    if (!pill) return;
+    switchSettingsTab(pill.dataset.stab);
   };
 
   $('wish-source-filters').onclick = e => {
@@ -1407,11 +1752,12 @@
       return;
     }
     if (wishPick) {
-      let target = wishTargets[parseInt($('wish-target').value, 10)];
+      const selEl = btn.closest('.wish-res-item')?.querySelector('.item-target-select');
+      let target = selEl ? wishTargets[parseInt(selEl.value, 10)] : null;
       if (item.kind === 'quark' && (!target || target.cloud !== 'quark')) {
         const qTarget = wishTargets.find(t => t.cloud === 'quark');
         if (qTarget) target = qTarget;
-      } else if (item.kind !== 'quark' && target && target.cloud === 'quark') {
+      } else if (item.kind !== 'quark' && (!target || target.cloud === 'quark')) {
         const c115Target = wishTargets.find(t => t.cloud !== 'quark');
         if (c115Target) target = c115Target;
       }
@@ -1549,7 +1895,7 @@
               toast(pr.message || '夸克网页 Cookie 已自动保存');
               await loadAllData().catch(() => {});
               loadQuarkStatusCard().catch(() => {});
-              if (currentView === 'wish') loadWishMetaAndHistory().catch(() => {});
+              if (currentView === 'discover') loadWishMetaAndHistory().catch(() => {});
               setTimeout(closeQuarkQRModal, 1100);
             } else if (pr.status === 'expired') {
               stopQuarkWebPoll();
@@ -1619,7 +1965,7 @@
         toast('夸克 QuarkTV 302 直链已激活');
         setTimeout(closeQuarkQRModal, 900);
         loadQuarkStatusCard().catch(() => {});
-        if (currentView === 'wish') loadWishMetaAndHistory().catch(() => {});
+        if (currentView === 'discover') loadWishMetaAndHistory().catch(() => {});
       } else {
         setQuarkQRStatus('⚠ ' + (st.message || '尚未确认扫码，请确认手机端已点同意后再试'), 'warn');
       }
@@ -1677,12 +2023,106 @@
     $('paste-url').value = '';
     $('paste-pwd').value = '';
     $('paste-title').value = $('wish-query').value.trim();
-    $('paste-target').value = $('wish-target').value;
+    const defIdx = pickDefaultTargetIdx('115', 'movie');
+    if (defIdx >= 0 && !$('paste-target').value) $('paste-target').value = String(defIdx);
     $('paste-mask').classList.add('show');
     $('paste-url').focus();
   };
   $('btn-paste-close').onclick = () => $('paste-mask').classList.remove('show');
   $('btn-paste-cancel').onclick = () => $('paste-mask').classList.remove('show');
+
+  // 近期 4K 电影发现交互（含可折叠筛选抽屉）
+  const toggleR4KFilters = forceClose => {
+    const drawer = $('r4k-filter-drawer');
+    const btn = $('btn-r4k-toggle-filters');
+    if (!drawer || !btn) return;
+    const willHide = forceClose === true ? true : !drawer.classList.contains('hidden');
+    drawer.classList.toggle('hidden', willHide);
+    btn.setAttribute('aria-expanded', willHide ? 'false' : 'true');
+    btn.textContent = willHide ? '筛选 ▾' : '筛选 ▴';
+  };
+  $('btn-r4k-toggle-filters').onclick = () => toggleR4KFilters();
+  $('btn-r4k-close-filters').onclick = () => toggleR4KFilters(true);
+  $('btn-r4k-refresh').onclick = () => ensureRecent4KLoaded(true);
+  $('r4k-days').onchange = () => ensureRecent4KLoaded(false);
+  $('r4k-year-scope').onchange = () => renderRecent4K();
+  $('r4k-min-rating').onchange = () => renderRecent4K();
+  $('r4k-sort').onchange = () => renderRecent4K();
+  $('r4k-hide-local').onchange = () => renderRecent4K();
+  $('r4k-filter-q').oninput = () => renderRecent4K();
+  $('r4k-source-filters').onclick = e => {
+    const pill = e.target.closest('.pill');
+    if (!pill) return;
+    recent4kSourceFilter = pill.dataset.r4kSrc;
+    renderRecent4K();
+  };
+  $('r4k-list').onclick = async e => {
+    const rawEl = e.target.closest('[data-r4k-expand]');
+    if (rawEl) {
+      rawEl.classList.toggle('expanded');
+      return;
+    }
+    const btn = e.target.closest('button');
+    if (!btn || !recent4kData) return;
+    const { r4kPick, r4kCopy, r4kSearch } = btn.dataset;
+    if (r4kSearch) {
+      $('wish-query').value = r4kSearch;
+      $('wish-cat').value = 'movie';
+      $('wish-search-form').requestSubmit();
+      return;
+    }
+    const item = (recent4kData.items || []).find(r => r.id === (r4kPick || r4kCopy));
+    if (!item) return;
+
+    if (r4kCopy) {
+      try {
+        await navigator.clipboard.writeText(item.url);
+        toast('已复制资源链接');
+      } catch {
+        toast('复制失败，请手动复制', true);
+      }
+      return;
+    }
+    if (r4kPick) {
+      const selEl = btn.closest('.r4k-card')?.querySelector('.item-target-select');
+      let target = selEl ? wishTargets[parseInt(selEl.value, 10)] : null;
+      if (!target || target.cloud === 'quark') {
+        target = wishTargets.find(t => t.cloud !== 'quark');
+      }
+      if (!target) {
+        toast('请先在系统设置中配置 115 存放目录', true);
+        return;
+      }
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = item.kind === '115' ? '秒存中…' : '提交中…';
+      try {
+        await api('/api/wish/submit', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: item.movie_title ? `${item.movie_title}${item.year ? ` (${item.year})` : ''} · ${item.title}` : item.title,
+            kind: item.kind,
+            source: item.source,
+            url: item.url,
+            password: item.password || '',
+            size_text: item.size_text || '',
+            target_path: target.source_path,
+            target_task_id: target.task_id || '',
+            target_label: target.label,
+          }),
+        });
+        toast(item.kind === '115'
+          ? `已秒存到 ${target.source_path}，可在右上角「入库队列」查看进度`
+          : `已推送 115 离线（目标 ${target.source_path}），可在「入库队列」查看进度`);
+        await refreshWishList().catch(() => {});
+        btn.textContent = '已提交 ✓';
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
+    }
+  };
   $('paste-mask').onclick = e => { if (e.target === $('paste-mask')) $('paste-mask').classList.remove('show'); };
   $('btn-paste-submit').onclick = async () => {
     const url = $('paste-url').value.trim();
@@ -1717,6 +2157,464 @@
       toast(err.message, true);
     } finally {
       btn.disabled = false;
+    }
+  };
+
+  // --- 推送状态与每日 4K 早报 ---
+  async function loadDaily4KState() {
+    const el = $('daily4k-status-line');
+    if (!el) return;
+    try {
+      const data = await api('/api/notify/daily4k/state');
+      const st = data.state || {};
+      const parts = [];
+      if (!data.has_channel) {
+        parts.push('尚未配置推送渠道（填入上方 Bark 或微信群后保存即可自动启用）');
+      } else if (data.next_run) {
+        parts.push(`下次推送：${fmtTime(data.next_run)}`);
+      } else {
+        parts.push('定时推送已暂停');
+      }
+      if (st.last_run_at) {
+        parts.push(`上次运行：${fmtShortTime(st.last_run_at)}（命中 ${st.last_matched || 0} / 新增 ${st.last_new_count || 0}）`);
+      }
+      if (st.notified_total > 0) {
+        parts.push(`累计已去重记录 ${st.notified_total} 部`);
+      }
+      el.textContent = parts.join(' · ');
+    } catch (_) {}
+  }
+
+  $('btn-notify-test').onclick = async () => {
+    const el = $('notify-test-result');
+    el.classList.remove('hidden');
+    el.className = 'inline-result';
+    el.textContent = '正在向所有已填写渠道发送测试消息…';
+    try {
+      const res = await api('/api/notify/test', {
+        method: 'POST',
+        body: JSON.stringify({
+          public_url: $('notify-public-url').value.trim(),
+          bark_url: $('notify-bark-url').value.trim(),
+          serverchan_keys: $('notify-serverchan-keys').value.trim(),
+          wecom_webhook: $('notify-wecom-webhook').value.trim(),
+          pushplus_token: $('notify-pushplus-token').value.trim(),
+          pushplus_topic: $('notify-pushplus-topic').value.trim(),
+        }),
+      });
+      const detail = (res.channels || []).map(c => `${c.channel}:${c.ok ? '成功' : c.error}`).join(' ｜ ');
+      showInlineResult(el, !!res.ok, `${res.message || '发送完成'}${detail ? '（' + detail + '）' : ''}`);
+    } catch (err) {
+      showInlineResult(el, false, err.message);
+    }
+  };
+
+  $('btn-daily4k-preview').onclick = async () => {
+    const el = $('daily4k-run-result');
+    el.classList.remove('hidden');
+    el.className = 'inline-result';
+    el.textContent = '正在按已保存条件拉取并预览命中片单…';
+    try {
+      const res = await api('/api/notify/daily4k/run', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: true, force: true }),
+      });
+      const names = (res.items || []).slice(0, 6).map(x => `${x.movie_title || x.title}(★${Number(x.douban_rating || 0).toFixed(1)})`).join('、');
+      showInlineResult(el, true, `${res.message}${names ? '：' + names : ''}`);
+    } catch (err) {
+      showInlineResult(el, false, err.message);
+    }
+  };
+
+  $('btn-daily4k-run').onclick = async () => {
+    const btn = $('btn-daily4k-run');
+    const el = $('daily4k-run-result');
+    btn.disabled = true;
+    el.classList.remove('hidden');
+    el.className = 'inline-result';
+    el.textContent = '正在拉取新片并推送到 Bark / 微信群…';
+    try {
+      const res = await api('/api/notify/daily4k/run', {
+        method: 'POST',
+        body: JSON.stringify({ dry_run: false, force: false }),
+      });
+      showInlineResult(el, true, res.message || '推送完成');
+      loadDaily4KState().catch(() => {});
+    } catch (err) {
+      showInlineResult(el, false, err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  // --- 高清美剧 4K 追更（TV Series）---
+  async function loadTVTrackerState() {
+    tvTrackerState = await api('/api/tvtracker/state');
+    renderTVTracker();
+  }
+
+  function renderTVTracker() {
+    if (!tvTrackerState) return;
+    const { config: tc = {}, shows = [], pending_count = 0, next_run, last_check_at, target_root_115 } = tvTrackerState;
+    const chip = $('tvt-pending-chip');
+    if (chip) {
+      chip.textContent = String(pending_count);
+      chip.classList.toggle('hidden', pending_count <= 0);
+      chip.classList.toggle('active', pending_count > 0);
+    }
+    const modeText = tc.default_mode === 'auto' ? '默认自动入库 115' : '默认推送提醒（手动入库）';
+    const interval = tc.interval_hours || 3;
+    const sumBits = [`每 ${interval} 小时巡检海盗湾/EZTV/115`, modeText];
+    if (next_run) sumBits.push(`下次 ${fmtShortTime(next_run)}`);
+    if (last_check_at) sumBits.push(`上次 ${fmtShortTime(last_check_at)}`);
+    $('tvt-summary-line').textContent = sumBits.join(' · ');
+
+    const box = $('tvt-shows-list');
+    if (!shows.length) {
+      box.innerHTML = '<div class="logs-empty">暂无追更美剧，可点上方「从 TV Series 导入」或直接输入美剧名 / IMDB 号加入。</div>';
+      return;
+    }
+    const defMode = tc.default_mode === 'auto' ? 'auto' : 'notify';
+    box.innerHTML = shows.map(sh => {
+      const effMode = sh.mode || defMode;
+      const isAuto = effMode === 'auto';
+      const pendingEps = (sh.pending || []).filter(p => p.status === 'pending');
+      const submittedEps = (sh.pending || []).filter(p => p.status === 'submitted').slice(0, 5);
+      const seasonBadge = sh.season > 0 ? `第 ${sh.season} 季` : '自动追最新季';
+      const pendingHTML = pendingEps.length ? `<div class="tvt-pending-box">
+        <div style="font-size:12px;font-weight:600;color:var(--accent)">发现 ${pendingEps.length} 集新资源（待手动入库）</div>
+        ${pendingEps.map(pe => {
+          const cands = Array.isArray(pe.candidates) && pe.candidates.length ? pe.candidates : [pe.best];
+          const b = pe.best || cands[0] || {};
+          const candSelect = cands.length > 1
+            ? `<select class="item-target-select" data-tvt-cand aria-label="选择版本">${cands.map((c, idx) => {
+                const lbl = `${c.quality || 'HD'} · ${c.source}${c.size_text ? ' · ' + c.size_text : ''}${c.seeders ? ' · 种' + c.seeders : ''}`;
+                return `<option value="${idx}" title="${esc(c.title)}">${esc(lbl)}</option>`;
+              }).join('')}</select>`
+            : '';
+          return `<div class="tvt-pending-row">
+            <div class="tvt-pending-info">
+              <div class="r4k-title-row">
+                <strong style="font-size:13.5px">${esc(pe.ep_code)}</strong>
+                ${b.quality ? `<span class="badge green">${esc(b.quality)}</span>` : ''}
+                <span class="r4k-src-tag ${esc(b.source_group || 'tpb')}">${esc(b.source || '海盗湾')}</span>
+                ${b.size_text ? `<span class="muted" style="font-size:12px">${esc(b.size_text)}</span>` : ''}
+                ${b.seeders > 0 ? `<span class="muted" style="font-size:12px">做种 ${b.seeders}</span>` : ''}
+              </div>
+              <div class="r4k-raw-title" style="cursor:default" title="${esc(b.title || '')}">${esc(b.title || '')}</div>
+            </div>
+            <div class="tvt-pending-actions">
+              ${candSelect}
+              <button type="button" class="btn primary sm" data-tvt-submit="${esc(sh.id)}" data-tvt-ep="${esc(pe.ep_code)}">一键入库 115</button>
+              <button type="button" class="btn ghost sm" data-tvt-ignore="${esc(sh.id)}" data-tvt-ep="${esc(pe.ep_code)}">忽略</button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>` : '';
+
+      return `<div class="tvt-show-card ${sh.enabled ? '' : 'is-paused'}">
+        <div class="tvt-show-top">
+          <div class="wish-hist-main">
+            <div class="wish-hist-head">
+              <strong>${esc(sh.title)}</strong>
+              ${sh.english_title && sh.english_title !== sh.title ? `<span class="muted" style="font-size:12.5px">${esc(sh.english_title)}</span>` : ''}
+              ${sh.imdb_id ? `<span class="badge src-openlist">${esc(sh.imdb_id)}</span>` : ''}
+              <span class="badge gray">${esc(seasonBadge)}</span>
+              <span class="badge ${isAuto ? 'green' : 'amber'}">${isAuto ? '自动入库' : '仅提醒'}</span>
+              ${sh.enabled ? '' : '<span class="badge red">已暂停</span>'}
+            </div>
+            <div class="wish-hist-sub">
+              <span>存放：<code>${esc((target_root_115 || '/115/TVSeries') + '/' + sh.folder_name)}</code></span>
+              <span>本地已有 <strong>${sh.local_count || 0}</strong> 集${sh.last_episode ? `（最新 ${esc(sh.last_episode)}）` : ''}</span>
+              ${sh.last_check_at ? `<span>上次查新 ${esc(fmtShortTime(sh.last_check_at))}</span>` : ''}
+              ${submittedEps.length ? `<span>已提交：${esc(submittedEps.map(x => x.ep_code).join(', '))}</span>` : ''}
+            </div>
+            ${sh.last_error ? `<div class="muted" style="font-size:11.5px;color:var(--amber)">提示：${esc(sh.last_error)}</div>` : ''}
+          </div>
+          <div class="wish-hist-actions">
+            <button type="button" class="btn ghost sm" data-tvt-check="${esc(sh.id)}">查新</button>
+            <button type="button" class="btn ghost sm" data-tvt-toggle-mode="${esc(sh.id)}" data-next-mode="${isAuto ? 'notify' : 'auto'}">${isAuto ? '切提醒' : '切自动'}</button>
+            <button type="button" class="btn ghost sm" data-tvt-edit="${esc(sh.id)}">设置</button>
+            <button type="button" class="btn danger sm" data-tvt-del="${esc(sh.id)}" data-tvt-title="${esc(sh.title)}">移除</button>
+          </div>
+        </div>
+        ${pendingHTML}
+      </div>`;
+    }).join('');
+  }
+
+  function renderTVTrackerLibrary() {
+    const q = ($('tvt-lib-search')?.value || '').trim().toLowerCase();
+    const list = tvTrackerLibrary.filter(it => !q || (it.title + ' ' + it.folder_name).toLowerCase().includes(q));
+    const box = $('tvt-lib-list');
+    if (!list.length) {
+      box.innerHTML = '<div class="logs-empty">未在本地 TV Series 目录找到匹配剧集。</div>';
+      return;
+    }
+    box.innerHTML = list.map((it, idx) => `<div class="wish-hist-row">
+      <div class="wish-hist-main">
+        <div class="wish-hist-head">
+          <strong>${esc(it.title)}</strong>
+          ${it.season > 0 ? `<span class="badge gray">S${String(it.season).padStart(2, '0')}</span>` : ''}
+          <span class="stat-pill">本地 ${it.local_count} 集${it.last_episode ? ` · 最新 ${esc(it.last_episode)}` : ''}</span>
+        </div>
+        <div class="wish-hist-sub"><code>${esc(it.folder_name)}</code></div>
+      </div>
+      <div class="wish-hist-actions">
+        ${it.tracked
+          ? '<button type="button" class="btn ghost sm" disabled>已追更 ✓</button>'
+          : `<button type="button" class="btn primary sm" data-tvt-lib-add="${esc(it.folder_name)}" data-tvt-lib-title="${esc(it.title)}" data-tvt-lib-season="${it.season || 0}">加入追剧</button>`}
+      </div>
+    </div>`).join('');
+  }
+
+  $('tv-subtabs').onclick = e => {
+    const pill = e.target.closest('.pill');
+    if (!pill) return;
+    switchTVTab(pill.dataset.tvtab);
+  };
+
+  $('tvt-add-form').onsubmit = async e => {
+    e.preventDefault();
+    const query = $('tvt-add-query').value.trim();
+    if (!query) {
+      toast('请输入美剧名或 IMDB 编号', true);
+      return;
+    }
+    const season = parseInt($('tvt-add-season').value, 10) || 0;
+    const btn = $('btn-tvt-add');
+    btn.disabled = true;
+    btn.textContent = '识别中…';
+    try {
+      const sh = await api('/api/tvtracker/shows', {
+        method: 'POST',
+        body: JSON.stringify({ query, season }),
+      });
+      $('tvt-add-query').value = '';
+      $('tvt-add-season').value = '';
+      toast(`已加入追剧：${sh.title}${sh.imdb_id ? ' (' + sh.imdb_id + ')' : ''}`);
+      await loadTVTrackerState();
+    } catch (err) {
+      toast(err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '加入追剧';
+    }
+  };
+
+  $('btn-tvt-check-all').onclick = async () => {
+    const btn = $('btn-tvt-check-all');
+    btn.disabled = true;
+    btn.textContent = '巡检中…';
+    try {
+      const sum = await api('/api/tvtracker/check', { method: 'POST' });
+      toast(sum.message || '巡检完成');
+      await loadTVTrackerState();
+    } catch (err) {
+      toast('巡检失败：' + err.message, true);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '立即巡检';
+    }
+  };
+
+  $('btn-tvt-import-lib').onclick = async () => {
+    $('tvt-lib-search').value = '';
+    $('tvt-lib-list').innerHTML = '<div class="logs-empty">正在扫描本地 TV Series 目录…</div>';
+    $('tvt-lib-mask').classList.add('show');
+    try {
+      const res = await api('/api/tvtracker/library');
+      tvTrackerLibrary = Array.isArray(res.shows) ? res.shows : [];
+      renderTVTrackerLibrary();
+    } catch (err) {
+      $('tvt-lib-list').innerHTML = `<div class="logs-empty">扫描失败：${esc(err.message)}</div>`;
+    }
+  };
+  $('tvt-lib-search').oninput = () => renderTVTrackerLibrary();
+  $('btn-tvt-lib-close').onclick = () => $('tvt-lib-mask').classList.remove('show');
+  $('tvt-lib-mask').onclick = e => { if (e.target === $('tvt-lib-mask')) $('tvt-lib-mask').classList.remove('show'); };
+  $('tvt-lib-list').onclick = async e => {
+    const btn = e.target.closest('button[data-tvt-lib-add]');
+    if (!btn) return;
+    btn.disabled = true;
+    btn.textContent = '导入中…';
+    try {
+      const folder = btn.dataset.tvtLibAdd;
+      const title = btn.dataset.tvtLibTitle;
+      const season = parseInt(btn.dataset.tvtLibSeason, 10) || 0;
+      const sh = await api('/api/tvtracker/shows', {
+        method: 'POST',
+        body: JSON.stringify({ title, folder_name: folder, season }),
+      });
+      toast(`已导入追剧：${sh.title}${sh.imdb_id ? ' (' + sh.imdb_id + ')' : ''}`);
+      const item = tvTrackerLibrary.find(x => x.folder_name === folder);
+      if (item) item.tracked = true;
+      renderTVTrackerLibrary();
+      loadTVTrackerState().catch(() => {});
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+      btn.textContent = '加入追剧';
+    }
+  };
+
+  $('btn-tvt-open-cfg').onclick = () => {
+    const tc = tvTrackerState?.config || config?.tv_tracker || {};
+    $('tvt-cfg-enable').checked = tc.enable !== false;
+    $('tvt-cfg-mode').value = tc.default_mode || 'notify';
+    $('tvt-cfg-interval').value = tc.interval_hours || 3;
+    $('tvt-cfg-quality').value = tc.prefer_quality || '2160p';
+    $('tvt-cfg-seeds').value = tc.min_seeders || 3;
+    $('tvt-cfg-root115').value = tc.target_root_115 || tvTrackerState?.target_root_115 || '/115/TVSeries';
+    $('tvt-cfg-local').value = tc.local_strm_root || tvTrackerState?.local_strm_root || '/data/strm/TV_Series';
+    $('tvt-cfg-mask').classList.add('show');
+  };
+  $('btn-tvt-cfg-close').onclick = () => $('tvt-cfg-mask').classList.remove('show');
+  $('btn-tvt-cfg-cancel').onclick = () => $('tvt-cfg-mask').classList.remove('show');
+  $('tvt-cfg-mask').onclick = e => { if (e.target === $('tvt-cfg-mask')) $('tvt-cfg-mask').classList.remove('show'); };
+  $('btn-tvt-cfg-save').onclick = async () => {
+    try {
+      await updateConfig(next => {
+        next.tv_tracker = {
+          ...(next.tv_tracker || {}),
+          enable: $('tvt-cfg-enable').checked,
+          default_mode: $('tvt-cfg-mode').value || 'notify',
+          interval_hours: Math.max(1, Math.min(24, parseInt($('tvt-cfg-interval').value, 10) || 3)),
+          prefer_quality: $('tvt-cfg-quality').value || '2160p',
+          min_seeders: Math.max(1, parseInt($('tvt-cfg-seeds').value, 10) || 3),
+          target_root_115: $('tvt-cfg-root115').value.trim(),
+          local_strm_root: $('tvt-cfg-local').value.trim(),
+        };
+      });
+      $('tvt-cfg-mask').classList.remove('show');
+      await loadTVTrackerState();
+      toast('美剧追更策略已保存并热加载');
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
+  $('btn-tvt-edit-close').onclick = () => $('tvt-edit-mask').classList.remove('show');
+  $('btn-tvt-edit-cancel').onclick = () => $('tvt-edit-mask').classList.remove('show');
+  $('tvt-edit-mask').onclick = e => { if (e.target === $('tvt-edit-mask')) $('tvt-edit-mask').classList.remove('show'); };
+  $('btn-tvt-edit-save').onclick = async () => {
+    if (!editingTVShowId) return;
+    try {
+      await api(`/api/tvtracker/shows/${encodeURIComponent(editingTVShowId)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          title: $('tvt-ed-title').value.trim(),
+          english_title: $('tvt-ed-eng').value.trim(),
+          imdb_id: $('tvt-ed-imdb').value.trim(),
+          folder_name: $('tvt-ed-folder').value.trim(),
+          season: Math.max(0, parseInt($('tvt-ed-season').value, 10) || 0),
+          mode: $('tvt-ed-mode').value,
+          quality: $('tvt-ed-quality').value,
+          enabled: $('tvt-ed-enabled').checked,
+        }),
+      });
+      $('tvt-edit-mask').classList.remove('show');
+      toast('剧集追更设置已更新');
+      await loadTVTrackerState();
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
+  $('tvt-shows-list').onclick = async e => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    const { tvtCheck, tvtToggleMode, nextMode, tvtEdit, tvtDel, tvtTitle, tvtSubmit, tvtIgnore, tvtEp } = btn.dataset;
+    if (tvtCheck) {
+      btn.disabled = true;
+      btn.textContent = '查新中…';
+      try {
+        const sum = await api(`/api/tvtracker/shows/${encodeURIComponent(tvtCheck)}/check`, { method: 'POST' });
+        toast(sum.message || '查新完成');
+        await loadTVTrackerState();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = '查新';
+      }
+      return;
+    }
+    if (tvtToggleMode) {
+      btn.disabled = true;
+      try {
+        await api(`/api/tvtracker/shows/${encodeURIComponent(tvtToggleMode)}`, {
+          method: 'PUT',
+          body: JSON.stringify({ mode: nextMode }),
+        });
+        toast(nextMode === 'auto' ? '已切换为自动提交 115 入库' : '已切换为仅推送提醒（手动入库）');
+        await loadTVTrackerState();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (tvtEdit) {
+      const sh = (tvTrackerState?.shows || []).find(x => x.id === tvtEdit);
+      if (!sh) return;
+      editingTVShowId = sh.id;
+      $('tvt-ed-title').value = sh.title || '';
+      $('tvt-ed-eng').value = sh.english_title || '';
+      $('tvt-ed-imdb').value = sh.imdb_id || '';
+      $('tvt-ed-folder').value = sh.folder_name || '';
+      $('tvt-ed-season').value = String(sh.season || 0);
+      $('tvt-ed-mode').value = sh.mode || '';
+      $('tvt-ed-quality').value = sh.quality || '';
+      $('tvt-ed-enabled').checked = sh.enabled !== false;
+      $('tvt-edit-mask').classList.add('show');
+      return;
+    }
+    if (tvtDel) {
+      if (!confirm(`确定停止追更「${tvtTitle}」？（不会删除已有的本地 STRM 或网盘文件）`)) return;
+      btn.disabled = true;
+      try {
+        await api(`/api/tvtracker/shows/${encodeURIComponent(tvtDel)}`, { method: 'DELETE' });
+        toast('已移除追更');
+        await loadTVTrackerState();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
+      return;
+    }
+    if (tvtSubmit && tvtEp) {
+      const row = btn.closest('.tvt-pending-row');
+      const sel = row?.querySelector('select[data-tvt-cand]');
+      const candIdx = sel ? (parseInt(sel.value, 10) || 0) : 0;
+      btn.disabled = true;
+      btn.textContent = '提交中…';
+      try {
+        await api(`/api/tvtracker/shows/${encodeURIComponent(tvtSubmit)}/episodes/${encodeURIComponent(tvtEp)}/submit`, {
+          method: 'POST',
+          body: JSON.stringify({ candidate_idx: candIdx }),
+        });
+        toast(`已提交 ${tvtEp} 到 115 离线/秒存，完成后自动扫库刷新 Emby`);
+        await loadTVTrackerState();
+        refreshWishList().catch(() => {});
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = '一键入库 115';
+      }
+      return;
+    }
+    if (tvtIgnore && tvtEp) {
+      btn.disabled = true;
+      try {
+        await api(`/api/tvtracker/shows/${encodeURIComponent(tvtIgnore)}/episodes/${encodeURIComponent(tvtEp)}/ignore`, {
+          method: 'POST',
+        });
+        toast(`已忽略 ${tvtEp}`);
+        await loadTVTrackerState();
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+      }
     }
   };
 
@@ -1969,7 +2867,7 @@
       toast(err.message, true);
     } finally {
       btn.disabled = false;
-      btn.textContent = '立即追更 & 同步最新综艺';
+      btn.textContent = '立即追更';
     }
   };
 
@@ -2081,7 +2979,8 @@
         };
       });
       await loadTVBoxState();
-      toast('TVBox 设置已保存并热加载');
+      $('tvbox-cfg-mask').classList.remove('show');
+      toast('采集源设置已保存并热加载');
     } catch (err) {
       toast(err.message, true);
     }
@@ -2329,10 +3228,26 @@
     fetchActiveLogs().catch(() => {});
   };
 
+  // 点击空白处关闭任务更多菜单
+  document.addEventListener('click', e => {
+    if (!e.target.closest('.task-more-wrap')) {
+      document.querySelectorAll('.task-more-wrap.open').forEach(el => el.classList.remove('open'));
+    }
+  });
+
   // 任务列表按钮委托
   $('task-list').onclick = async e => {
+    const moreBtn = e.target.closest('button[data-task-more]');
+    if (moreBtn) {
+      const wrap = moreBtn.closest('.task-more-wrap');
+      const wasOpen = wrap.classList.contains('open');
+      document.querySelectorAll('.task-more-wrap.open').forEach(el => el.classList.remove('open'));
+      if (!wasOpen) wrap.classList.add('open');
+      return;
+    }
     const btn = e.target.closest('button');
     if (!btn) return;
+    document.querySelectorAll('.task-more-wrap.open').forEach(el => el.classList.remove('open'));
     const { run, runFull, subfill, logs, edit, del, toggle, copy } = btn.dataset;
     if (run || runFull) {
       const targetId = run || runFull;

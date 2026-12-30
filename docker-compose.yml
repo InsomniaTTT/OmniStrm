@@ -1,9 +1,7 @@
 services:
-  strm-gen:
-    image: ghcr.io/jinlin-teck/strm-gen:latest
-    # 如需本地构建，注释掉上面 image 行并取消下面 build 行注释
-    # build: .
-    container_name: strm-gen
+  omnistrm:
+    build: .
+    container_name: omnistrm
     restart: unless-stopped
     ports:
       - "8080:8080"

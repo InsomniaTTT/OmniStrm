@@ -386,7 +386,7 @@ func (p *StreamProxy) ServeStream(w http.ResponseWriter, r *http.Request, validT
 }
 
 // ServeAlistPath 通过 Alist 路径（如 /quark/RealityTV/.../*.mp4）实时解析夸克 CDN 直链并分片加速。
-// 让直连 Emby (:18096) 与经过 MediaLinker (:8099/:52741) 的所有客户端都能自动加速。
+// 让直连 Emby 与经过反代的所有客户端都能自动加速。
 func (p *StreamProxy) ServeAlistPath(w http.ResponseWriter, r *http.Request, token, alistBaseURL, alistToken, rawPath string, validTokens ...string) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")

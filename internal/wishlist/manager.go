@@ -90,6 +90,7 @@ type Hooks interface {
 	RunTaskSync(ctx context.Context, taskID string) error
 	RefreshEmby(ctx context.Context) error
 	SaveQuarkCookie(cookie string) error
+	OnIngestDone(ctx context.Context, item WishItem)
 }
 
 // Manager 管理许愿单持久化、多源搜种、115 提交以及 115 离线进度轮询与入库闭环。
@@ -103,6 +104,10 @@ type Manager struct {
 	items    []*WishItem
 	followMu sync.Mutex
 
+	recent4kMu    sync.Mutex
+	recent4kCache map[int]*Recent4KResponse
+	doubanCache   *doubanRatingCache
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -111,14 +116,20 @@ type Manager struct {
 // NewManager 创建许愿中心管理器并启动后台 115 离线进度监听协程。
 func NewManager(storePath string, hooks Hooks, log *slog.Logger) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
+	dbCachePath := ""
+	if storePath != "" {
+		dbCachePath = filepath.Join(filepath.Dir(storePath), "douban_cache.json")
+	}
 	m := &Manager{
-		storePath: storePath,
-		hooks:     hooks,
-		log:       log,
-		hc:        NewIPv4HTTPClient(15 * time.Second),
-		items:     make([]*WishItem, 0),
-		ctx:       ctx,
-		cancel:    cancel,
+		storePath:     storePath,
+		hooks:         hooks,
+		log:           log,
+		hc:            NewIPv4HTTPClient(15 * time.Second),
+		items:         make([]*WishItem, 0),
+		recent4kCache: make(map[int]*Recent4KResponse),
+		doubanCache:   newDoubanRatingCache(dbCachePath),
+		ctx:           ctx,
+		cancel:        cancel,
 	}
 	m.load()
 	m.wg.Add(3)
@@ -145,6 +156,68 @@ func (m *Manager) Search(ctx context.Context, query, category string) *SearchRes
 		TorznabKey: cfg.Wishlist.TorznabKey,
 		Tasks:      cfg.Tasks,
 	})
+}
+
+// Recent4K 获取最近 N 天内三个主力源（115 秒存 / 中文磁力 / 海盗湾）的 4K 电影发现列表（附带豆瓣评分，带 30 分钟内存缓存）。
+func (m *Manager) Recent4K(ctx context.Context, days int, forceRefresh bool) *Recent4KResponse {
+	if days <= 0 {
+		days = defaultRecent4KDays
+	}
+	if days > 60 {
+		days = 60
+	}
+
+	m.recent4kMu.Lock()
+	if !forceRefresh {
+		if cached, ok := m.recent4kCache[days]; ok && cached != nil && time.Since(cached.GeneratedAt) < recent4KCacheTTL {
+			cp := *cached
+			cp.FromCache = true
+			if len(cached.Items) > 0 && m.doubanCache != nil {
+				now := time.Now()
+				itemsCopy := make([]Recent4KItem, len(cached.Items))
+				copy(itemsCopy, cached.Items)
+				for i := range itemsCopy {
+					if itemsCopy[i].DoubanID != "" {
+						continue
+					}
+					norm := normalizeForLocalMatch(itemsCopy[i].MovieTitle)
+					if info, hit := m.doubanCache.get(norm+"|"+itemsCopy[i].Year, now); hit && info.ID != "" {
+						itemsCopy[i].DoubanID = info.ID
+						itemsCopy[i].DoubanRating = info.Rating
+						itemsCopy[i].DoubanVotes = info.Votes
+						itemsCopy[i].DoubanURL = info.URL
+						itemsCopy[i].DoubanGenres = info.Genres
+						if info.Title != "" {
+							if itemsCopy[i].OriginalTitle == "" && !strings.EqualFold(itemsCopy[i].MovieTitle, info.Title) {
+								itemsCopy[i].OriginalTitle = itemsCopy[i].MovieTitle
+							}
+							itemsCopy[i].MovieTitle = info.Title
+						}
+						if info.PosterURL != "" {
+							itemsCopy[i].PosterURL = info.PosterURL
+						}
+					}
+				}
+				cp.Items = itemsCopy
+			}
+			m.recent4kMu.Unlock()
+			return &cp
+		}
+	}
+	m.recent4kMu.Unlock()
+
+	cfg := m.hooks.GetConfig()
+	res := FetchRecent4KMovies(ctx, m.hc, Recent4KOptions{
+		Days:      days,
+		PanSouURL: cfg.Wishlist.PanSouURL,
+		Tasks:     cfg.Tasks,
+		Cache:     m.doubanCache,
+	})
+
+	m.recent4kMu.Lock()
+	m.recent4kCache[days] = res
+	m.recent4kMu.Unlock()
+	return res
 }
 
 // Resolve115Client 优先使用配置中显式填写的 115 Cookie，留空时自动从 Alist 115 Cloud 存储读取。
@@ -781,6 +854,11 @@ func (m *Manager) runPostDownloadPipeline(wishID string) {
 		return
 	}
 	m.updateStatus(wishID, StatusDone, 100, fmt.Sprintf("全闭环完成：已落盘 %s → 生成 STRM 与中文字幕 → 已通知 Emby 刷新入库", item.TargetPath))
+	if doneCopy := m.getCopy(wishID); doneCopy != nil {
+		nCtx, nCancel := context.WithTimeout(context.Background(), 20*time.Second)
+		m.hooks.OnIngestDone(nCtx, *doneCopy)
+		nCancel()
+	}
 }
 
 func (m *Manager) upsert(item *WishItem) {

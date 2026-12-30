@@ -148,7 +148,7 @@ func TestSyncDeleteRefusesRootAndDot(t *testing.T) {
 func TestInferVideoNameFromStrm(t *testing.T) {
 	got := inferVideoNameFromStrm(
 		filepath.Join("/data/strm/Movie", "消失的她.2023.strm"),
-		"http://192.168.2.1:5244/d/115/Movie/%E6%B6%88%E5%A4%B1%E7%9A%84%E5%A5%B9.Lost.in.the.Stars.2023.2160p.mp4?sign=abc",
+		"http://192.168.1.10:5244/d/115/Movie/%E6%B6%88%E5%A4%B1%E7%9A%84%E5%A5%B9.Lost.in.the.Stars.2023.2160p.mp4?sign=abc",
 	)
 	if got != "消失的她.Lost.in.the.Stars.2023.2160p.mp4" {
 		t.Fatalf("inferVideoNameFromStrm got %q", got)

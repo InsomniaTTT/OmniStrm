@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net/http"
@@ -20,10 +21,12 @@ import (
 	"strm-gen/internal/auth"
 	"strm-gen/internal/config"
 	"strm-gen/internal/emby"
+	"strm-gen/internal/notify"
 	"strm-gen/internal/quark"
 	"strm-gen/internal/source"
 	"strm-gen/internal/strm"
 	"strm-gen/internal/tvbox"
+	"strm-gen/internal/tvtracker"
 	"strm-gen/internal/wishlist"
 )
 
@@ -106,6 +109,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/sources/test", s.requireAuth(s.testSource))
 	s.mux.HandleFunc("POST /api/emby/test", s.requireAuth(s.testEmby))
 	s.mux.HandleFunc("POST /api/wish/search", s.requireAuth(s.wishSearch))
+	s.mux.HandleFunc("GET /api/wish/recent4k", s.requireAuth(s.wishRecent4K))
+	s.mux.HandleFunc("GET /api/wish/poster", s.requireAuth(s.wishPosterProxy))
 	s.mux.HandleFunc("GET /api/wish/targets", s.requireAuth(s.wishTargets))
 	s.mux.HandleFunc("POST /api/wish/submit", s.requireAuth(s.wishSubmit))
 	s.mux.HandleFunc("GET /api/wish/list", s.requireAuth(s.wishList))
@@ -128,6 +133,18 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("DELETE /api/tvbox/shows/{key}", s.requireAuth(s.tvboxRemove))
 	s.mux.HandleFunc("POST /api/tvbox/import", s.requireAuth(s.tvboxImport))
 	s.mux.HandleFunc("POST /api/tvbox/test", s.requireAuth(s.tvboxTestSite))
+	s.mux.HandleFunc("POST /api/notify/test", s.requireAuth(s.notifyTest))
+	s.mux.HandleFunc("GET /api/notify/daily4k/state", s.requireAuth(s.daily4KState))
+	s.mux.HandleFunc("POST /api/notify/daily4k/run", s.requireAuth(s.daily4KRun))
+	s.mux.HandleFunc("GET /api/tvtracker/state", s.requireAuth(s.tvTrackerState))
+	s.mux.HandleFunc("GET /api/tvtracker/library", s.requireAuth(s.tvTrackerLibrary))
+	s.mux.HandleFunc("POST /api/tvtracker/shows", s.requireAuth(s.tvTrackerAddShow))
+	s.mux.HandleFunc("PUT /api/tvtracker/shows/{id}", s.requireAuth(s.tvTrackerUpdateShow))
+	s.mux.HandleFunc("DELETE /api/tvtracker/shows/{id}", s.requireAuth(s.tvTrackerRemoveShow))
+	s.mux.HandleFunc("POST /api/tvtracker/check", s.requireAuth(s.tvTrackerCheck))
+	s.mux.HandleFunc("POST /api/tvtracker/shows/{id}/check", s.requireAuth(s.tvTrackerCheckShow))
+	s.mux.HandleFunc("POST /api/tvtracker/shows/{id}/episodes/{ep}/submit", s.requireAuth(s.tvTrackerSubmitEp))
+	s.mux.HandleFunc("POST /api/tvtracker/shows/{id}/episodes/{ep}/ignore", s.requireAuth(s.tvTrackerIgnoreEp))
 	s.mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.postAuthPassword))
 	s.mux.HandleFunc("PUT /api/auth/settings", s.requireAuth(s.putAuthSettings))
 
@@ -135,7 +152,11 @@ func (s *Server) routes() {
 	if err != nil {
 		panic(err)
 	}
-	s.mux.Handle("GET /", http.FileServerFS(static))
+	fileSrv := http.FileServerFS(static)
+	s.mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+		fileSrv.ServeHTTP(w, r)
+	}))
 }
 
 func (s *Server) Handler() http.Handler { return s.handler }
@@ -436,6 +457,72 @@ func (s *Server) wishSearch(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	res := s.app.Wishlist().Search(ctx, req.Query, req.Category)
 	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) wishRecent4K(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	days := 30
+	if rawDays := strings.TrimSpace(q.Get("days")); rawDays != "" {
+		if v, err := strconv.Atoi(rawDays); err == nil && v >= 1 && v <= 60 {
+			days = v
+		}
+	}
+	ref := strings.ToLower(strings.TrimSpace(q.Get("refresh")))
+	forceRefresh := ref == "1" || ref == "true"
+
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	res := s.app.Wishlist().Recent4K(ctx, days, forceRefresh)
+	writeJSON(w, http.StatusOK, res)
+}
+
+var posterProxyClient = wishlist.NewIPv4HTTPClient(10 * time.Second)
+
+// wishPosterProxy 代理白名单域名的海报图片（如 doubanio.com），解决移动端浏览器防盗链破图问题。
+func (s *Server) wishPosterProxy(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("u"))
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		http.Error(w, "invalid poster url", http.StatusBadRequest)
+		return
+	}
+	host := strings.ToLower(u.Hostname())
+	allowed := strings.HasSuffix(host, ".doubanio.com") || host == "doubanio.com" ||
+		strings.HasSuffix(host, ".telesco.pe")
+	if !allowed {
+		http.Error(w, "forbidden poster host", http.StatusForbidden)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		http.Error(w, "bad request", http.StatusBadRequest)
+		return
+	}
+	req.Header.Set("User-Agent", config.DefaultUserAgent)
+	if strings.HasSuffix(host, ".doubanio.com") {
+		req.Header.Set("Referer", "https://movie.douban.com/")
+	}
+	resp, err := posterProxyClient.Do(req)
+	if err != nil {
+		http.Error(w, "upstream error", http.StatusBadGateway)
+		return
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		http.Error(w, "poster unavailable", resp.StatusCode)
+		return
+	}
+	ct := resp.Header.Get("Content-Type")
+	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
+		http.Error(w, "not an image", http.StatusBadGateway)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.WriteHeader(http.StatusOK)
+	_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
 }
 
 func (s *Server) wishTargets(w http.ResponseWriter, r *http.Request) {
@@ -964,6 +1051,245 @@ func (s *Server) tvboxTestSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "total": total, "message": fmt.Sprintf("连通正常，共 %d 部资源", total)})
+}
+
+// --- 消息推送与每日 4K 新片早报接口 ---
+
+func (s *Server) notifyTest(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	cfg := s.app.Config().Notify
+	var override config.NotifyConfig
+	if r.Body != nil {
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+		if err := dec.Decode(&override); err == nil {
+			if strings.TrimSpace(override.PublicURL) != "" {
+				cfg.PublicURL = override.PublicURL
+			}
+			if strings.TrimSpace(override.BarkURL) != "" {
+				cfg.BarkURL = override.BarkURL
+			}
+			if strings.TrimSpace(override.ServerChanKeys) != "" {
+				cfg.ServerChanKeys = override.ServerChanKeys
+			}
+			if strings.TrimSpace(override.WeComWebhook) != "" {
+				cfg.WeComWebhook = override.WeComWebhook
+			}
+			if strings.TrimSpace(override.PushPlusToken) != "" {
+				cfg.PushPlusToken = override.PushPlusToken
+				cfg.PushPlusTopic = override.PushPlusTopic
+			}
+		}
+	}
+	if !notify.HasAnyChannel(cfg) {
+		writeError(w, http.StatusBadRequest, "请先填写 Bark 推送地址、Server酱 SendKey 或微信群 Webhook")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	results := notify.Send(ctx, nil, cfg, notify.Message{
+		Title:    "✅ OmniStrm 推送通道测试成功",
+		Body:     fmt.Sprintf("发送时间：%s\n每天 4K 新片早报与美剧追更提醒将通过此通道送达。", time.Now().Format("2006-01-02 15:04:05")),
+		Markdown: fmt.Sprintf("**发送时间**：`%s`\n\n每天 4K 新片早报与美剧追更提醒将通过此通道送达。", time.Now().Format("2006-01-02 15:04:05")),
+		URL:      cfg.PublicURL,
+		Group:    "OmniStrm",
+	})
+	ok := notify.AnyOK(results)
+	msg := "全部渠道测试发送成功"
+	if errStr := notify.FormatErrors(results); errStr != "" {
+		if ok {
+			msg = "部分渠道成功，以下渠道失败：" + errStr
+		} else {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "channels": results, "error": errStr})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "channels": results, "message": msg})
+}
+
+func (s *Server) daily4KState(w http.ResponseWriter, r *http.Request) {
+	cfg := s.app.Config().Notify
+	writeJSON(w, http.StatusOK, map[string]any{
+		"state":       s.app.Daily4K().State(),
+		"next_run":    s.app.Daily4KNextRun(),
+		"has_channel": notify.HasAnyChannel(cfg),
+		"config":      cfg.Daily4K,
+	})
+}
+
+func (s *Server) daily4KRun(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req struct {
+		Force  bool `json:"force"`
+		DryRun bool `json:"dry_run"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
+	defer cancel()
+	res, err := s.app.Daily4K().Run(ctx, req.Force, req.DryRun)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// --- 高清美剧（TV Series）定时追更接口 ---
+
+func (s *Server) tvTrackerState(w http.ResponseWriter, r *http.Request) {
+	st := s.app.TVTracker().State()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"config":          st.Config,
+		"target_task_id":  st.TargetTaskID,
+		"target_root_115": st.TargetRoot115,
+		"local_strm_root": st.LocalStrmRoot,
+		"shows":           st.Shows,
+		"pending_count":   st.PendingCount,
+		"last_check_at":   st.LastCheckAt,
+		"next_run":        s.app.TVTrackerNextRun(),
+	})
+}
+
+func (s *Server) tvTrackerLibrary(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"shows": s.app.TVTracker().ScanLibrary(),
+	})
+}
+
+func (s *Server) tvTrackerAddShow(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req tvtracker.AddShowRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON: "+err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+	defer cancel()
+	sh, err := s.app.TVTracker().AddShow(ctx, req)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusCreated, sh)
+}
+
+func (s *Server) tvTrackerUpdateShow(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var req tvtracker.UpdateShowRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeError(w, http.StatusBadRequest, "请求体不是合法 JSON")
+		return
+	}
+	sh, ok := s.app.TVTracker().UpdateShow(r.PathValue("id"), req)
+	if !ok {
+		writeError(w, http.StatusNotFound, "追更剧集不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, sh)
+}
+
+func (s *Server) tvTrackerRemoveShow(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if !s.app.TVTracker().RemoveShow(r.PathValue("id")) {
+		writeError(w, http.StatusNotFound, "追更剧集不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) tvTrackerCheck(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Minute)
+	defer cancel()
+	sum, err := s.app.TVTracker().CheckAll(ctx, "")
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+func (s *Server) tvTrackerCheckShow(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	defer cancel()
+	sum, err := s.app.TVTracker().CheckAll(ctx, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, sum)
+}
+
+func (s *Server) tvTrackerSubmitEp(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req struct {
+		CandidateIdx int `json:"candidate_idx"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10)).Decode(&req)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	item, err := s.app.TVTracker().SubmitPendingEpisode(ctx, r.PathValue("id"), r.PathValue("ep"), req.CandidateIdx)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusAccepted, item)
+}
+
+func (s *Server) tvTrackerIgnoreEp(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if !s.app.TVTracker().IgnorePendingEpisode(r.PathValue("id"), r.PathValue("ep")) {
+		writeError(w, http.StatusNotFound, "待确认剧集不存在")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 // --- helpers ---

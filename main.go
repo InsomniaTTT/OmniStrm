@@ -1,4 +1,4 @@
-// strm-gen：支持 OpenList、115 目录树与本地 NFS/SMB 的轻量多数据源 .strm 生成服务，带 WebUI。
+// OmniStrm：全能影视发现、自动追更与多数据源 .strm 生成控制台。
 package main
 
 import (
@@ -19,7 +19,7 @@ import (
 )
 
 // Version 是应用版本号，发布时随 git tag 同步更新。
-const Version = "4.7.1-plus"
+const Version = "5.0.0"
 
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "配置文件路径")
@@ -30,7 +30,7 @@ func main() {
 	api.SetVersion(Version)
 
 	if *showVersion {
-		fmt.Println("strm-gen", Version)
+		fmt.Println("OmniStrm", Version)
 		return
 	}
 
