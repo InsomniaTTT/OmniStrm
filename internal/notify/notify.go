@@ -103,7 +103,7 @@ func Send(ctx context.Context, hc *http.Client, cfg config.NotifyConfig, msg Mes
 	if hc == nil {
 		hc = NewHTTPClient(15 * time.Second)
 	}
-	if strings.TrimSpace(msg.URL) == "" {
+	if strings.TrimSpace(msg.URL) == "" && msg.Scope != ScopeAudience {
 		msg.URL = strings.TrimSpace(cfg.PublicURL)
 	}
 	if strings.TrimSpace(msg.Group) == "" {
@@ -299,13 +299,18 @@ func buildServerChanEndpoint(rawKey string) string {
 
 func sendServerChan(ctx context.Context, hc *http.Client, rawKey string, msg Message) error {
 	endpoint := buildServerChanEndpoint(rawKey)
+	// Server酱面向亲友微信播报，绝不附带后台管理地址（PublicURL）
 	desp := msg.Markdown
-	if msg.URL != "" && !strings.Contains(desp, msg.URL) {
-		desp += fmt.Sprintf("\n\n[👉 打开媒体控制台](%s)", msg.URL)
-	}
 	payload := map[string]string{
 		"title": msg.Title,
 		"desp":  desp,
+	}
+	if short := strings.TrimSpace(msg.Body); short != "" {
+		runes := []rune(short)
+		if len(runes) > 64 {
+			short = string(runes[:64])
+		}
+		payload["short"] = short
 	}
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))

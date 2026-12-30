@@ -1287,17 +1287,8 @@ func isPrivateIngestTarget(item wishlist.WishItem) bool {
 	return strings.Contains(hay, "xxx")
 }
 
-// OnIngestDone 实现 wishlist.Hooks 接口：手动或自动入库并刷新 Emby 完成后，向微信（Server酱 / 微信群）推送影库上新播报。
-func (a *App) OnIngestDone(ctx context.Context, item wishlist.WishItem) {
-	if isPrivateIngestTarget(item) {
-		a.log.Info("跳过私密目录的入库推送", "task", item.TargetTaskID, "path", item.TargetPath)
-		return
-	}
-	cfg := a.Config().Notify
-	if !cfg.EffectiveNotifyOnIngest() || !notify.HasAudienceChannel(cfg) {
-		return
-	}
-	// 提取友好片名（优先保留 · 前的规范片名，避免满屏磁力技术后缀）
+// buildIngestNotifyMessage 构造面向微信好友的入库上新消息（标题直接展示片名，正文不含后台管理地址）。
+func buildIngestNotifyMessage(item wishlist.WishItem) (notify.Message, string) {
 	displayTitle := strings.TrimSpace(item.Title)
 	if idx := strings.Index(displayTitle, " · "); idx > 0 {
 		displayTitle = strings.TrimSpace(displayTitle[:idx])
@@ -1305,6 +1296,12 @@ func (a *App) OnIngestDone(ctx context.Context, item wishlist.WishItem) {
 	if displayTitle == "" {
 		displayTitle = item.Title
 	}
+	// 限制标题内片名长度，避免微信通知卡片截断片名
+	shortTitle := displayTitle
+	if r := []rune(shortTitle); len(r) > 36 {
+		shortTitle = string(r[:36]) + "…"
+	}
+
 	cat := strings.TrimSpace(item.TargetLabel)
 	if idx := strings.Index(cat, " (/"); idx > 0 {
 		cat = strings.TrimSpace(cat[:idx])
@@ -1316,35 +1313,84 @@ func (a *App) OnIngestDone(ctx context.Context, item wishlist.WishItem) {
 	isTV := strings.Contains(strings.ToLower(item.TargetPath+" "+item.TargetLabel), "tv") ||
 		strings.Contains(item.TargetLabel, "剧") ||
 		strings.Contains(strings.ToLower(item.TargetPath), "reality")
-	prefix := "🎬 影库上新可看："
+	title := fmt.Sprintf("🎬 新片入库：《%s》", shortTitle)
 	if isTV {
-		prefix = "📺 剧集更新可看："
+		title = fmt.Sprintf("📺 剧集更新：《%s》", shortTitle)
 	}
-	title := prefix + displayTitle
 
 	var mdLines []string
-	mdLines = append(mdLines, fmt.Sprintf("- **片名**：%s", displayTitle))
+	mdLines = append(mdLines, fmt.Sprintf("**片名**：%s", displayTitle))
 	if cat != "" {
-		mdLines = append(mdLines, fmt.Sprintf("- **分类**：%s", cat))
+		mdLines = append(mdLines, fmt.Sprintf("**分类**：%s", cat))
 	}
 	if item.SizeText != "" {
-		mdLines = append(mdLines, fmt.Sprintf("- **体积**：%s", item.SizeText))
+		mdLines = append(mdLines, fmt.Sprintf("**体积**：%s", item.SizeText))
 	}
-	mdLines = append(mdLines, "- **状态**：已入库 Emby 并自动匹配中文字幕，打开 Infuse / 网易爆米花 / Emby 即可观看！")
+	mdLines = append(mdLines, "已入库 Emby 并自动匹配中文字幕，打开 **Infuse / 网易爆米花 / Emby** 即可直接观看！")
 
-	res := notify.Send(ctx, nil, cfg, notify.Message{
+	return notify.Message{
 		Title:    title,
-		Body:     fmt.Sprintf("%s（%s）已入库 Emby，打开 Infuse / 爆米花即可观看。", displayTitle, cat),
-		Markdown: strings.Join(mdLines, "\n"),
-		URL:      cfg.PublicURL,
-		Group:    "strm-gen-ready",
+		Body:     fmt.Sprintf("《%s》已入库 Emby，打开 Infuse / 爆米花即可观看", shortTitle),
+		Markdown: strings.Join(mdLines, "\n\n"),
+		URL:      "", // 明确置空，不向微信好友暴露后台地址
+		Group:    "OmniStrm-Ready",
 		Scope:    notify.ScopeAudience,
-	})
+	}, displayTitle
+}
+
+// OnIngestDone 实现 wishlist.Hooks 接口：手动或自动入库并刷新 Emby 完成后，向微信（Server酱 / 微信群）推送影库上新播报。
+func (a *App) OnIngestDone(ctx context.Context, item wishlist.WishItem) {
+	if isPrivateIngestTarget(item) {
+		a.log.Info("跳过私密目录的入库推送", "task", item.TargetTaskID, "path", item.TargetPath)
+		return
+	}
+	cfg := a.Config().Notify
+	if !cfg.EffectiveNotifyOnIngest() || !notify.HasAudienceChannel(cfg) {
+		return
+	}
+	msg, displayTitle := buildIngestNotifyMessage(item)
+	res := notify.Send(ctx, nil, cfg, msg)
 	if errStr := notify.FormatErrors(res); errStr != "" {
 		a.log.Warn("入库完成微信播报存在失败渠道", "title", displayTitle, "err", errStr)
 	} else {
 		a.log.Info("已发送入库完成微信播报", "title", displayTitle, "channels", len(res))
 	}
+}
+
+// TestIngestBroadcast 发送一条真实格式的「入库上新微信播报」测试消息（优先复用最近一条非私密已入库片名，不含后台地址）。
+func (a *App) TestIngestBroadcast(ctx context.Context, override config.NotifyConfig) ([]notify.ChannelResult, string, error) {
+	cfg := a.Config().Notify
+	if strings.TrimSpace(override.ServerChanKeys) != "" {
+		cfg.ServerChanKeys = override.ServerChanKeys
+	}
+	if strings.TrimSpace(override.WeComWebhook) != "" {
+		cfg.WeComWebhook = override.WeComWebhook
+	}
+	if strings.TrimSpace(override.PushPlusToken) != "" {
+		cfg.PushPlusToken = override.PushPlusToken
+		cfg.PushPlusTopic = override.PushPlusTopic
+	}
+	if !notify.HasAudienceChannel(cfg) {
+		return nil, "", fmt.Errorf("请先填写 Server酱 SendKey（或企业微信/PushPlus）")
+	}
+
+	sample := wishlist.WishItem{
+		Title:       "示例新片 (2026)",
+		TargetLabel: "电影 (Movie)",
+		TargetPath:  "/115/Movie",
+		SizeText:    "18.6 GB",
+	}
+	if a.wishlistMgr != nil {
+		for _, it := range a.wishlistMgr.List() {
+			if it.Status == wishlist.StatusDone && it.TargetTaskID != "" && !isPrivateIngestTarget(it) {
+				sample = it
+				break
+			}
+		}
+	}
+	msg, displayTitle := buildIngestNotifyMessage(sample)
+	results := notify.Send(ctx, nil, cfg, msg)
+	return results, displayTitle, nil
 }
 
 // GetConfig 实现 wishlist.Hooks 接口。

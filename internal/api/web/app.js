@@ -2209,6 +2209,28 @@
     }
   };
 
+  $('btn-notify-test-ingest').onclick = async () => {
+    const el = $('notify-test-result');
+    el.classList.remove('hidden');
+    el.className = 'inline-result';
+    el.textContent = '正在向 Server酱 / 微信播报渠道发送真实格式的入库上新预览…';
+    try {
+      const res = await api('/api/notify/test-ingest', {
+        method: 'POST',
+        body: JSON.stringify({
+          serverchan_keys: $('notify-serverchan-keys').value.trim(),
+          wecom_webhook: $('notify-wecom-webhook').value.trim(),
+          pushplus_token: $('notify-pushplus-token').value.trim(),
+          pushplus_topic: $('notify-pushplus-topic').value.trim(),
+        }),
+      });
+      const detail = (res.channels || []).map(c => `${c.channel}:${c.ok ? '成功' : c.error}`).join(' ｜ ');
+      showInlineResult(el, !!res.ok, `${res.message || '发送完成'}${detail ? '（' + detail + '）' : ''}`);
+    } catch (err) {
+      showInlineResult(el, false, err.message);
+    }
+  };
+
   $('btn-daily4k-preview').onclick = async () => {
     const el = $('daily4k-run-result');
     el.classList.remove('hidden');

@@ -75,8 +75,12 @@ func TestMultiBarkServerChanScopeRouting(t *testing.T) {
 	defer barkSrv.Close()
 
 	var scPaths []string
+	var scDesps []string
 	scSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		scPaths = append(scPaths, r.URL.Path)
+		var body map[string]string
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		scDesps = append(scDesps, body["desp"])
 		_, _ = w.Write([]byte(`{"code":0,"message":"success"}`))
 	}))
 	defer scSrv.Close()
@@ -97,10 +101,15 @@ func TestMultiBarkServerChanScopeRouting(t *testing.T) {
 		t.Fatalf("ScopeAdmin routing wrong: res=%+v barkHits=%d scPaths=%v", adminRes, barkHits, scPaths)
 	}
 
-	// 2. ScopeAudience 仅推 Server酱（2 个），绝不重复发 Bark
-	audRes := Send(context.Background(), scSrv.Client(), cfg, Message{Title: "已入库 Emby", Markdown: "可看", Scope: ScopeAudience})
+	// 2. ScopeAudience 仅推 Server酱（2 个），绝不重复发 Bark，且绝不泄露后台 PublicURL
+	audRes := Send(context.Background(), scSrv.Client(), cfg, Message{Title: "🎬 新片入库：《测试电影》", Body: "已入库 Emby", Markdown: "**片名**：测试电影", Scope: ScopeAudience})
 	if len(audRes) != 2 || barkHits != 2 || len(scPaths) != 2 {
 		t.Fatalf("ScopeAudience routing wrong: res=%+v barkHits=%d scPaths=%v", audRes, barkHits, scPaths)
+	}
+	for _, d := range scDesps {
+		if strings.Contains(d, "omnistrm.example.com") {
+			t.Fatalf("ServerChan desp leaked admin PublicURL: %q", d)
+		}
 	}
 
 	// 3. 验证复制 Bark 示例链接（含 /title/body?group=...）自动清洗为 /<Key>

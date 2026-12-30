@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.0.0">
+  <link rel="stylesheet" href="/styles.css?v=5.0.1">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -570,7 +570,10 @@
                 <h3><span class="dot dot-openlist"></span>分流推送渠道（Bark 提醒你 · Server酱播报微信）</h3>
                 <p class="muted">新片早报与美剧发现走 Bark 提醒你选片；确认手动/自动入库刷新 Emby 后，再通过 Server酱推送微信</p>
               </div>
-              <button type="button" class="btn ghost sm" id="btn-notify-test">发送测试推送</button>
+              <div class="head-actions">
+                <button type="button" class="btn ghost sm" id="btn-notify-test">测试通道</button>
+                <button type="button" class="btn primary sm" id="btn-notify-test-ingest" title="预览发给微信好友的真实新片入库提醒（不含后台地址）">测试入库播报</button>
+              </div>
             </div>
             <div class="form-grid">
               <div class="field full">
@@ -1387,6 +1390,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.0.0"></script>
+  <script src="/app.js?v=5.0.1"></script>
 </body>
 </html>

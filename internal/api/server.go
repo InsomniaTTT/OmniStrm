@@ -134,6 +134,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tvbox/import", s.requireAuth(s.tvboxImport))
 	s.mux.HandleFunc("POST /api/tvbox/test", s.requireAuth(s.tvboxTestSite))
 	s.mux.HandleFunc("POST /api/notify/test", s.requireAuth(s.notifyTest))
+	s.mux.HandleFunc("POST /api/notify/test-ingest", s.requireAuth(s.notifyTestIngest))
 	s.mux.HandleFunc("GET /api/notify/daily4k/state", s.requireAuth(s.daily4KState))
 	s.mux.HandleFunc("POST /api/notify/daily4k/run", s.requireAuth(s.daily4KRun))
 	s.mux.HandleFunc("GET /api/tvtracker/state", s.requireAuth(s.tvTrackerState))
@@ -1105,6 +1106,39 @@ func (s *Server) notifyTest(w http.ResponseWriter, r *http.Request) {
 	if errStr := notify.FormatErrors(results); errStr != "" {
 		if ok {
 			msg = "部分渠道成功，以下渠道失败：" + errStr
+		} else {
+			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "channels": results, "error": errStr})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "channels": results, "message": msg})
+}
+
+func (s *Server) notifyTestIngest(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := checkJSONContentType(r); err != nil {
+		writeError(w, http.StatusUnsupportedMediaType, err.Error())
+		return
+	}
+	var override config.NotifyConfig
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&override)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	results, sampleTitle, err := s.app.TestIngestBroadcast(ctx, override)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ok := notify.AnyOK(results)
+	msg := fmt.Sprintf("已发送入库播报预览《%s》（不含后台地址）", sampleTitle)
+	if errStr := notify.FormatErrors(results); errStr != "" {
+		if ok {
+			msg = fmt.Sprintf("部分渠道成功（《%s》），失败：%s", sampleTitle, errStr)
 		} else {
 			writeJSON(w, http.StatusBadGateway, map[string]any{"ok": false, "channels": results, "error": errStr})
 			return
