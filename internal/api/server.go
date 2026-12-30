@@ -135,6 +135,9 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tvbox/test", s.requireAuth(s.tvboxTestSite))
 	s.mux.HandleFunc("POST /api/notify/test", s.requireAuth(s.notifyTest))
 	s.mux.HandleFunc("POST /api/notify/test-ingest", s.requireAuth(s.notifyTestIngest))
+	s.mux.HandleFunc("GET /api/notify/broadcast/diff", s.requireAuth(s.broadcastDiff))
+	s.mux.HandleFunc("POST /api/notify/broadcast/push", s.requireAuth(s.broadcastPush))
+	s.mux.HandleFunc("POST /api/notify/broadcast/reset", s.requireAuth(s.broadcastReset))
 	s.mux.HandleFunc("GET /api/notify/daily4k/state", s.requireAuth(s.daily4KState))
 	s.mux.HandleFunc("POST /api/notify/daily4k/run", s.requireAuth(s.daily4KRun))
 	s.mux.HandleFunc("GET /api/tvtracker/state", s.requireAuth(s.tvTrackerState))
@@ -1145,6 +1148,49 @@ func (s *Server) notifyTestIngest(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "channels": results, "message": msg})
+}
+
+func (s *Server) broadcastDiff(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.app.Broadcast().ComputeDiff())
+}
+
+func (s *Server) broadcastPush(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	var req struct {
+		Keys []string `json:"keys"`
+	}
+	if r.Body != nil {
+		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+	defer cancel()
+	results, cnt, err := s.app.Broadcast().PushDiff(ctx, req.Keys)
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	msg := fmt.Sprintf("已将 %d 项上新打包为 1 条微信消息推送成功！", cnt)
+	if errStr := notify.FormatErrors(results); errStr != "" {
+		msg = fmt.Sprintf("已推送 %d 项（部分渠道异常：%s）", cnt, errStr)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":       true,
+		"count":    cnt,
+		"channels": results,
+		"message":  msg,
+	})
+}
+
+func (s *Server) broadcastReset(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	s.app.Broadcast().ResetBaseline()
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 }
 
 func (s *Server) daily4KState(w http.ResponseWriter, r *http.Request) {

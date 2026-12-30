@@ -276,7 +276,6 @@
     const d4 = n.daily_4k || {};
     $('notify-public-url').value = n.public_url || location.origin;
     $('notify-bark-url').value = n.bark_url || '';
-    $('notify-on-ingest').checked = n.notify_on_ingest !== false;
     $('notify-serverchan-keys').value = n.serverchan_keys || '';
     $('notify-wecom-webhook').value = n.wecom_webhook || '';
     $('notify-pushplus-token').value = n.pushplus_token || '';
@@ -755,6 +754,7 @@
     }, 1000);
     pollSlowTimer = setInterval(() => {
       refreshTasks().catch(() => {});
+      refreshBroadcastDiff(false).catch(() => {});
     }, 12000);
     wishPollTimer = setInterval(() => {
       const hasActive = wishHistory.some(w => w.status === 'downloading' || w.status === 'scanning' || w.status === 'refreshing');
@@ -1427,6 +1427,7 @@
       showMainShell(status);
       await loadAllData();
       switchView(currentView);
+      refreshBroadcastDiff(false).catch(() => {});
       startPolling();
     } catch (e) {
       toast('初始化失败: ' + e.message, true);
@@ -1620,7 +1621,7 @@
         next.notify = {
           public_url: $('notify-public-url').value.trim(),
           bark_url: $('notify-bark-url').value.trim(),
-          notify_on_ingest: $('notify-on-ingest').checked,
+          notify_on_ingest: false,
           serverchan_keys: $('notify-serverchan-keys').value.trim(),
           wecom_webhook: $('notify-wecom-webhook').value.trim(),
           pushplus_token: $('notify-pushplus-token').value.trim(),
@@ -2157,6 +2158,106 @@
       toast(err.message, true);
     } finally {
       btn.disabled = false;
+    }
+  };
+
+  // --- 顶栏右上角：一键汇总推送上新（Server酱 差量播报）---
+  let broadcastDiffData = null;
+
+  async function refreshBroadcastDiff(renderModal = false) {
+    const data = await api('/api/notify/broadcast/diff');
+    broadcastDiffData = data;
+    const badge = $('broadcast-count-badge');
+    const cnt = Number(data.count || 0);
+    if (badge) {
+      badge.textContent = String(cnt);
+      badge.classList.toggle('hidden', cnt <= 0);
+      badge.classList.toggle('active', cnt > 0);
+    }
+    if (renderModal) renderBroadcastModal();
+  }
+
+  function renderBroadcastModal() {
+    const d = broadcastDiffData || { items: [], count: 0 };
+    const sub = $('broadcast-sub');
+    const lastText = d.last_push_at ? `上次推送：${fmtTime(d.last_push_at)}` : '尚未推送过（已以现有影库为基线）';
+    sub.textContent = `${lastText} · 当前待播报 ${d.count || 0} 项（合并为 1 条微信消息，不含后台地址）`;
+
+    const listEl = $('broadcast-list');
+    const sendBtn = $('btn-broadcast-send');
+    const items = Array.isArray(d.items) ? d.items : [];
+    if (!items.length) {
+      listEl.innerHTML = '<div class="logs-empty">自上次推送以来暂无新增影片或剧集更新。</div>';
+      sendBtn.disabled = true;
+      return;
+    }
+    sendBtn.disabled = false;
+    listEl.innerHTML = items.map(it => {
+      const kindBadge = it.kind === 'tv'
+        ? '<span class="badge src-openlist">剧集/综艺</span>'
+        : '<span class="badge green">电影</span>';
+      return `<label class="wish-hist-row" style="cursor:pointer;align-items:center">
+        <div style="display:flex;align-items:center;gap:10px;min-width:0;flex:1">
+          <input type="checkbox" data-bc-key="${esc(it.key)}" checked style="width:16px;height:16px;flex-shrink:0;accent-color:var(--accent)">
+          <div class="wish-hist-main">
+            <div class="wish-hist-head">
+              ${kindBadge}
+              <strong>${esc(it.title)}</strong>
+              ${it.detail ? `<span class="stat-pill">${esc(it.detail)}</span>` : ''}
+            </div>
+            <div class="wish-hist-sub"><span>分类：${esc(it.category || '媒体库')}</span></div>
+          </div>
+        </div>
+      </label>`;
+    }).join('');
+  }
+
+  $('btn-open-broadcast').onclick = () => {
+    $('broadcast-list').innerHTML = '<div class="logs-empty">正在对比自上次推送以来的影库差异…</div>';
+    $('broadcast-mask').classList.add('show');
+    refreshBroadcastDiff(true).catch(err => {
+      $('broadcast-list').innerHTML = `<div class="logs-empty">读取差异失败：${esc(err.message)}</div>`;
+    });
+  };
+  $('btn-broadcast-close').onclick = () => $('broadcast-mask').classList.remove('show');
+  $('broadcast-mask').onclick = e => { if (e.target === $('broadcast-mask')) $('broadcast-mask').classList.remove('show'); };
+  $('btn-broadcast-refresh').onclick = () => refreshBroadcastDiff(true).then(() => toast('已刷新最新上新差异')).catch(err => toast(err.message, true));
+
+  $('btn-broadcast-reset').onclick = async () => {
+    if (!confirm('确定清空待推送清单并将当前影库设为新基线（不发送微信消息）？')) return;
+    try {
+      await api('/api/notify/broadcast/reset', { method: 'POST' });
+      toast('已重置基线，待推送已归零');
+      await refreshBroadcastDiff(true);
+    } catch (err) {
+      toast(err.message, true);
+    }
+  };
+
+  $('btn-broadcast-send').onclick = async () => {
+    const keys = Array.from($('broadcast-list').querySelectorAll('input[data-bc-key]:checked'))
+      .map(el => el.dataset.bcKey)
+      .filter(Boolean);
+    if (!keys.length) {
+      toast('请至少勾选一条要推送的影片或剧集', true);
+      return;
+    }
+    const btn = $('btn-broadcast-send');
+    btn.disabled = true;
+    btn.textContent = '正在推送…';
+    try {
+      const res = await api('/api/notify/broadcast/push', {
+        method: 'POST',
+        body: JSON.stringify({ keys }),
+      });
+      toast(res.message || '推送成功');
+      await refreshBroadcastDiff(true);
+      $('broadcast-mask').classList.remove('show');
+    } catch (err) {
+      toast(err.message, true);
+      btn.disabled = false;
+    } finally {
+      btn.textContent = '一键推送微信（1 条汇总）';
     }
   };
 

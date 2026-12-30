@@ -194,6 +194,7 @@ func (m *Manager) AddByID(ctx context.Context, siteKey, vodID string, autoFollow
 			}
 			m.hooks.OnIngestDone(nCtx, wishlist.WishItem{
 				Title:       title,
+				Source:      "manual",
 				TargetLabel: "综艺追剧 (reality TV)",
 				TargetPath:  m.EffectiveTargetDir(),
 				SizeText:    sh.Remarks,
@@ -300,6 +301,7 @@ func (m *Manager) SyncNow(ctx context.Context, includeAutoLatest bool) (*SyncSum
 						defer cancel()
 						m.hooks.OnIngestDone(nCtx, wishlist.WishItem{
 							Title:       fmt.Sprintf("%s（新增 %d 期）", sh.Title, added),
+							Source:      "auto_follow",
 							TargetLabel: "综艺追剧 (reality TV)",
 							TargetPath:  m.EffectiveTargetDir(),
 							SizeText:    sh.Remarks,

@@ -69,6 +69,7 @@ type App struct {
 	tvboxMgr       *tvbox.Manager
 	daily4k        *notify.Daily4KRunner
 	tvTracker      *tvtracker.Manager
+	broadcast      *BroadcastManager
 
 	updateMu sync.Mutex // 串行化配置更新（落盘 + 热加载），防止并发 PUT 导致磁盘与内存配置不一致
 
@@ -119,6 +120,8 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 	a.tvboxMgr = tvbox.NewManager(filepath.Join(filepath.Dir(cfgPath), "tvbox_shows.json"), a, log)
 	a.daily4k = notify.NewDaily4KRunner(filepath.Join(filepath.Dir(cfgPath), "daily4k_notified.json"), a, log)
 	a.tvTracker = tvtracker.NewManager(filepath.Join(filepath.Dir(cfgPath), "tv_tracker.json"), a, log)
+	a.broadcast = NewBroadcastManager(filepath.Join(filepath.Dir(cfgPath), "broadcast_state.json"), a.Config, log)
+	a.seedRecentBroadcastItems()
 	a.registerSystemCronJobs()
 	a.sched.Start()
 	return a, nil
@@ -1183,6 +1186,56 @@ func (a *App) TVTracker() *tvtracker.Manager {
 	return a.tvTracker
 }
 
+// Broadcast 返回手动汇总推送（差量播报）管理器。
+func (a *App) Broadcast() *BroadcastManager {
+	return a.broadcast
+}
+
+func (a *App) seedRecentBroadcastItems() {
+	if a.broadcast == nil {
+		return
+	}
+	cutoff := time.Now().Add(-4 * time.Hour)
+	var seeds []BroadcastItem
+	if a.tvboxMgr != nil {
+		for _, sh := range a.tvboxMgr.ListTracked() {
+			if sh.AddedBy == "manual" && sh.LastSyncAt.After(cutoff) {
+				seeds = append(seeds, BroadcastItem{
+					Key:      "ev:tv:" + normBroadcastKey(sh.Title),
+					Title:    fmt.Sprintf("%s（%d 集/期）", sh.Title, sh.EpisodeCount),
+					Category: "综艺追剧 (reality TV)",
+					Kind:     "tv",
+					Detail:   sh.Remarks,
+					AddedAt:  sh.LastSyncAt,
+				})
+			}
+		}
+	}
+	if a.wishlistMgr != nil {
+		for _, it := range a.wishlistMgr.List() {
+			if it.Status == wishlist.StatusDone && it.TargetTaskID != "" && !isPrivateIngestTarget(it) && it.UpdatedAt.After(cutoff) {
+				disp := strings.TrimSpace(it.Title)
+				if idx := strings.Index(disp, " · "); idx > 0 {
+					disp = strings.TrimSpace(disp[:idx])
+				}
+				kind := "movie"
+				if isTVTarget(it.TargetPath, it.TargetLabel) {
+					kind = "tv"
+				}
+				seeds = append(seeds, BroadcastItem{
+					Key:      "ev:" + kind + ":" + normBroadcastKey(disp),
+					Title:    disp,
+					Category: it.TargetLabel,
+					Kind:     kind,
+					Detail:   it.SizeText,
+					AddedAt:  it.UpdatedAt,
+				})
+			}
+		}
+	}
+	a.broadcast.SeedRecentItems(seeds)
+}
+
 // Daily4KNextRun 返回每日 4K 新片早报的下一次定时触发时间。
 func (a *App) Daily4KNextRun() *time.Time {
 	a.mu.RLock()
@@ -1338,22 +1391,35 @@ func buildIngestNotifyMessage(item wishlist.WishItem) (notify.Message, string) {
 	}, displayTitle
 }
 
-// OnIngestDone 实现 wishlist.Hooks 接口：手动或自动入库并刷新 Emby 完成后，向微信（Server酱 / 微信群）推送影库上新播报。
+// OnIngestDone 实现 wishlist.Hooks 与 tvbox.Hooks 接口：
+// 1. 绝不自动向 Server酱 逐条发推送（节省每天免费额度），改为记入待汇总播报差异清单，由右上角「推送上新」一键打包发送；
+// 2. 若属于自动追更新集/新期（夸克自动追更、综艺自动追更等），自动向管理员 Bark 推送即时提醒。
 func (a *App) OnIngestDone(ctx context.Context, item wishlist.WishItem) {
 	if isPrivateIngestTarget(item) {
-		a.log.Info("跳过私密目录的入库推送", "task", item.TargetTaskID, "path", item.TargetPath)
+		a.log.Info("跳过私密目录的入库记录与推送", "task", item.TargetTaskID, "path", item.TargetPath)
+		return
+	}
+	if a.broadcast != nil {
+		a.broadcast.RecordIngest(item)
+	}
+
+	// 自动追更产生的更新自动推送到管理员 Bark（个人实时提醒，不消耗 Server酱额度）
+	isAutoUpdate := item.Source == "auto_follow" || (item.AutoFollow && item.FollowNewCnt > 0)
+	if !isAutoUpdate {
 		return
 	}
 	cfg := a.Config().Notify
-	if !cfg.EffectiveNotifyOnIngest() || !notify.HasAudienceChannel(cfg) {
+	if !notify.HasAdminChannel(cfg) {
 		return
 	}
 	msg, displayTitle := buildIngestNotifyMessage(item)
+	msg.Scope = notify.ScopeAdmin
+	msg.URL = cfg.PublicURL
 	res := notify.Send(ctx, nil, cfg, msg)
 	if errStr := notify.FormatErrors(res); errStr != "" {
-		a.log.Warn("入库完成微信播报存在失败渠道", "title", displayTitle, "err", errStr)
+		a.log.Warn("自动追更 Bark 提醒发送失败", "title", displayTitle, "err", errStr)
 	} else {
-		a.log.Info("已发送入库完成微信播报", "title", displayTitle, "channels", len(res))
+		a.log.Info("已发送自动追更 Bark 提醒", "title", displayTitle)
 	}
 }
 

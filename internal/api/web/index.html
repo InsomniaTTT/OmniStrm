@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.0.1">
+  <link rel="stylesheet" href="/styles.css?v=5.1.0">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -115,6 +115,10 @@
             <span id="account-username">免认证模式</span>
           </div>
           <div class="account-actions">
+            <button type="button" class="btn primary sm broadcast-top-btn" id="btn-open-broadcast" title="一键向微信（Server酱）打包推送上次以来的新片与更新">
+              <span>推送上新</span>
+              <span class="count-chip hidden" id="broadcast-count-badge">0</span>
+            </button>
             <button type="button" class="btn ghost sm theme-toggle-btn" id="btn-theme-main" title="切换显示主题"></button>
             <button type="button" class="btn ghost sm hidden" id="btn-logout">退出</button>
           </div>
@@ -567,8 +571,8 @@
           <div class="card">
             <div class="card-head">
               <div>
-                <h3><span class="dot dot-openlist"></span>分流推送渠道（Bark 提醒你 · Server酱播报微信）</h3>
-                <p class="muted">新片早报与美剧发现走 Bark 提醒你选片；确认手动/自动入库刷新 Emby 后，再通过 Server酱推送微信</p>
+                <h3><span class="dot dot-openlist"></span>分流推送渠道（Bark 自动提醒 · Server酱手动一键汇总）</h3>
+                <p class="muted">Bark 自动推每日 4K 早报、美剧与自动追更新集；Server酱改为点顶栏右上角「推送上新」一键打包发送，省免费额度且不暴露后台地址</p>
               </div>
               <div class="head-actions">
                 <button type="button" class="btn ghost sm" id="btn-notify-test">测试通道</button>
@@ -577,21 +581,15 @@
             </div>
             <div class="form-grid">
               <div class="field full">
-                <label for="notify-public-url">控制台访问地址（点击通知直达）</label>
+                <label for="notify-public-url">控制台访问地址（仅用于 Bark 通知点击直达，绝不发给微信好友）</label>
                 <input id="notify-public-url" placeholder="https://omnistrm.example.com">
               </div>
               <div class="field full">
-                <label for="notify-bark-url">① Bark 推送地址（个人新片发现 / 美剧更新提醒，支持换行或逗号填多个）</label>
+                <label for="notify-bark-url">① Bark 推送地址（个人自动提醒：新片早报 / 美剧更新 / 自动追更新集，支持换行填多个）</label>
                 <textarea id="notify-bark-url" class="notify-textarea" rows="2" placeholder="https://api.day.app/你的22位Key（可换行填多个）"></textarea>
               </div>
               <div class="field full divider-top">
-                <label class="checkbox-inline">
-                  <input type="checkbox" id="notify-on-ingest" checked>
-                  <span><strong>确认入库 Emby 完成后（手动/自动入库均生效），自动推送微信上新播报</strong></span>
-                </label>
-              </div>
-              <div class="field full">
-                <label for="notify-serverchan-keys">② Server酱 SendKey（免实名免费，支持换行/逗号填多位微信好友的 SendKey）</label>
+                <label for="notify-serverchan-keys">② Server酱 SendKey（手动一键汇总推微信：点顶栏右上角「推送上新」打包发 1 条，免实名免费，可换行/逗号填多个）</label>
                 <textarea id="notify-serverchan-keys" class="notify-textarea" rows="2" placeholder="SCTxxxxxxxxxxxxxxxx（在 sct.ftqq.com 微信扫码获取，每人一行或逗号隔开）"></textarea>
               </div>
               <div class="field full">
@@ -741,6 +739,29 @@
         </div>
       </section>
     </main>
+  </div>
+
+  <!-- 一键推送上新（Server酱 差量汇总）弹窗 -->
+  <div class="modal-mask" id="broadcast-mask">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3>一键推送上新（Server酱 汇总）</h3>
+          <p class="muted" id="broadcast-sub" style="font-size:12.5px;margin-top:2px">汇总自上次推送以来的全部新片与剧集更新，合并仅发 1 条微信消息（不含后台地址、自动屏蔽私密目录）</p>
+        </div>
+        <button type="button" class="icon-btn" id="btn-broadcast-close" aria-label="关闭">✕</button>
+      </div>
+      <div id="broadcast-list" class="wish-history-list queue-scroll" style="max-height:46vh">
+        <div class="logs-empty">正在对比自上次推送以来的影库差异…</div>
+      </div>
+      <div class="actions" style="justify-content:space-between;flex-wrap:wrap">
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button type="button" class="btn ghost sm" id="btn-broadcast-refresh">刷新差异</button>
+          <button type="button" class="btn ghost sm" id="btn-broadcast-reset" title="标记当前状态为已推送，清空角标（不发送消息）">重置基线（不推送）</button>
+        </div>
+        <button type="button" class="btn primary" id="btn-broadcast-send">一键推送微信（1 条汇总）</button>
+      </div>
+    </div>
   </div>
 
   <!-- 入库队列弹窗（115 离线进度 + 夸克每 2h 自动追更） -->
@@ -1390,6 +1411,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.0.1"></script>
+  <script src="/app.js?v=5.1.0"></script>
 </body>
 </html>
