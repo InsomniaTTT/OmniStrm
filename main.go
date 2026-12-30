@@ -19,7 +19,7 @@ import (
 )
 
 // Version 是应用版本号，发布时随 git tag 同步更新。
-const Version = "5.0.1"
+const Version = "5.0.2"
 
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "配置文件路径")
@@ -42,9 +42,17 @@ func main() {
 	slog.SetDefault(log)
 
 	if _, err := os.Stat(*cfgPath); errors.Is(err, os.ErrNotExist) {
+		if mkErr := os.MkdirAll(filepath.Dir(*cfgPath), 0o755); mkErr != nil {
+			log.Error("创建配置目录失败", "path", *cfgPath, "err", mkErr)
+			os.Exit(1)
+		}
+		initialCfg := "server:\n  listen: \":8080\"\ntasks: []\n"
+		if wErr := os.WriteFile(*cfgPath, []byte(initialCfg), 0o600); wErr != nil {
+			log.Error("初始化默认配置文件失败", "path", *cfgPath, "err", wErr)
+			os.Exit(1)
+		}
 		abs, _ := filepath.Abs(*cfgPath)
-		fmt.Fprintf(os.Stderr, "配置文件不存在: %s\n请参考 config.example.yaml 创建后重试。\n", abs)
-		os.Exit(1)
+		log.Info("首次启动：已自动生成默认配置文件，打开 WebUI 即可向导式配置", "path", abs)
 	}
 
 	a, err := app.New(*cfgPath, log)

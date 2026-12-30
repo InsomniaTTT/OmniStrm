@@ -1,25 +1,19 @@
 services:
   omnistrm:
-    build: .
+    image: ghcr.io/insomniattt/omnistrm:latest
+    # 如需自行从源码构建，注释掉上面 image 行并取消下面 build 行注释
+    # build: .
     container_name: omnistrm
     restart: unless-stopped
     ports:
       - "8080:8080"
     environment:
-      TZ: Asia/Shanghai   # cron 定时按此时区执行
-      STRM_GEN_SETUP_TOKEN: ${STRM_GEN_SETUP_TOKEN:-}  # 首次引导令牌（至少 16 位），从 .env 注入
-      # 可选：位于反向代理后时，仅信任这些代理转发的 X-Forwarded-For / X-Real-IP（留空=不信任，安全中性）
-      STRM_GEN_TRUSTED_PROXIES: ${STRM_GEN_TRUSTED_PROXIES:-}
-      # 可选：通过环境变量托管 WebUI 登录认证（不写入 config.yaml）
-      # STRM_GEN_AUTH_USERNAME: admin
-      # STRM_GEN_AUTH_PASSWORD: change-me
-      # STRM_GEN_API_KEY: ""
+      # 时区（决定每天 09:00 4K 早报与定时任务的执行时间）
+      TZ: Asia/Shanghai
+      # 首次网页初始化令牌（至少 16 位，请改成你自己的随机字符；初始化完管理员账号后可删掉）
+      STRM_GEN_SETUP_TOKEN: ${STRM_GEN_SETUP_TOKEN:-omnistrm-setup-change-me}
     volumes:
-      # 配置文件（首次把 config.example.yaml 复制为 config.yaml 并修改）
+      # 配置与状态持久化目录（首次启动会自动生成默认 config.yaml，无需手动创建）
       - ./config:/app/config
-      # strm 输出目录：宿主机路径需与 config.yaml 中 tasks[].target_dir 一致
-      - /opt/appdata/emby/strm:/opt/appdata/emby/strm
-      # 可选：数据源 B（tree_115）读取目录树或本地伴生文件时按需挂载
-      # - /mnt/115:/mnt/115:rslave
-      # 可选：数据源 C（local_fs）扫描本地 NFS/SMB 挂载目录（只读更安全）
-      # - /mnt/nas:/mnt/nas:ro
+      # .strm 输出目录（Emby/Jellyfin 媒体库挂载这个目录即可）
+      - ./strm:/data/strm
