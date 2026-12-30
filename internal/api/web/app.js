@@ -275,7 +275,7 @@
     const ds = config.delete_sync || {};
     $('delsync-enable').checked = !!ds.enable;
     $('delsync-mode').value = ds.mode === 'auto' ? 'auto' : 'confirm';
-    $('delsync-max-batch').value = ds.max_batch || 5;
+    $('delsync-max-batch').value = ds.max_batch ?? 0;
     $('delsync-remove-empty').checked = ds.remove_empty_dir !== false;
     $('delsync-emby-prefix').value = ds.emby_path_prefix || '/media';
     $('delsync-local-prefix').value = ds.local_path_prefix || '/data/strm';
@@ -1625,7 +1625,7 @@
         next.delete_sync = {
           enable: $('delsync-enable').checked,
           mode: $('delsync-mode').value === 'auto' ? 'auto' : 'confirm',
-          max_batch: Math.min(50, Math.max(1, parseInt($('delsync-max-batch').value, 10) || 5)),
+          max_batch: Math.min(500, Math.max(0, parseInt($('delsync-max-batch').value, 10) || 0)),
           remove_empty_dir: $('delsync-remove-empty').checked,
           webhook_token: $('delsync-token').value.trim(),
           emby_path_prefix: $('delsync-emby-prefix').value.trim() || '/media',

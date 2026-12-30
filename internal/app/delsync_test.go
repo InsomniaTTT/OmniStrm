@@ -204,4 +204,42 @@ func TestDeleteSyncWebhookConfirmAutoAndBreaker(t *testing.T) {
 	if res2.Status != "circuit_breaker" || res2.Queued != 2 {
 		t.Fatalf("circuit breaker result = %+v, want circuit_breaker with queued=2", res2)
 	}
+
+	// 4. MaxBatch == 0 disables circuit breaker (whole TV series deletion) and cleans empty Season + Show dirs
+	cfg.DeleteSync.MaxBatch = 0
+	mu.Lock()
+	removed = nil
+	mu.Unlock()
+	for _, ep := range []string{"S01E01.strm", "S01E02.strm", "S01E03.strm"} {
+		p := filepath.Join(movieDir, "ShowX", "Season 01", ep)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		_ = os.WriteFile(p, []byte("http://10.0.0.1:5244/d/115/Movie/ShowX/Season%2001/"+ep+".mkv\n"), 0o644)
+	}
+	mgr.RefreshIndex()
+	res3 := mgr.HandleWebhook(context.Background(), EmbyWebhookPayload{
+		Event: "library.deleted",
+		Item: &EmbyWebhookObj{
+			Name: "ShowX",
+			Path: "/media/Movie/ShowX",
+			Type: "Series",
+		},
+	})
+	if res3.Status != "deleted" || res3.Deleted != 3 {
+		t.Fatalf("max_batch=0 TV series delete result = %+v, want deleted=3", res3)
+	}
+	mu.Lock()
+	gotRemoved := append([]string(nil), removed...)
+	mu.Unlock()
+	foundShowDir := false
+	for _, p := range gotRemoved {
+		if p == "/115/Movie" {
+			t.Fatalf("must NEVER delete source root /115/Movie, got %v", gotRemoved)
+		}
+		if p == "/115/Movie/ShowX" {
+			foundShowDir = true
+		}
+	}
+	if !foundShowDir {
+		t.Fatalf("expected recursive cleanup of /115/Movie/ShowX, got %v", gotRemoved)
+	}
 }

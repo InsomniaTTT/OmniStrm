@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.2.0">
+  <link rel="stylesheet" href="/styles.css?v=5.2.1">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -480,8 +480,8 @@
                 </select>
               </div>
               <div class="field">
-                <label for="delsync-max-batch">60 秒批量熔断上限（部）</label>
-                <input id="delsync-max-batch" type="number" min="1" max="50" value="5" placeholder="5">
+                <label for="delsync-max-batch">60 秒批量熔断上限（0 表示不熔断，支持删整部美剧）</label>
+                <input id="delsync-max-batch" type="number" min="0" max="500" value="0" placeholder="0（不熔断）">
               </div>
               <div class="field">
                 <label for="delsync-emby-prefix">Emby 容器媒体根路径</label>
@@ -1491,6 +1491,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.2.0"></script>
+  <script src="/app.js?v=5.2.1"></script>
 </body>
 </html>

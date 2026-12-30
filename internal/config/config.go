@@ -49,13 +49,13 @@ func (d DeleteSyncConfig) EffectiveMode() string {
 	return "confirm"
 }
 
-// EffectiveMaxBatch 返回 60 秒窗口自动删熔断上限（默认 5，范围 1~50）。
+// EffectiveMaxBatch 返回 60 秒窗口自动删熔断上限；0 表示关闭熔断（支持整部美剧批量删），最大 500。
 func (d DeleteSyncConfig) EffectiveMaxBatch() int {
 	if d.MaxBatch <= 0 {
-		return 5
+		return 0
 	}
-	if d.MaxBatch > 50 {
-		return 50
+	if d.MaxBatch > 500 {
+		return 500
 	}
 	return d.MaxBatch
 }
@@ -825,8 +825,8 @@ func (c *Config) Validate() error {
 	if dm := strings.ToLower(strings.TrimSpace(c.DeleteSync.Mode)); dm != "" && dm != "confirm" && dm != "auto" {
 		return fmt.Errorf("delete_sync.mode 非法 %q（可选 confirm / auto）", c.DeleteSync.Mode)
 	}
-	if c.DeleteSync.MaxBatch < 0 || c.DeleteSync.MaxBatch > 50 {
-		return fmt.Errorf("delete_sync.max_batch 必须在 0~50 之间")
+	if c.DeleteSync.MaxBatch < 0 || c.DeleteSync.MaxBatch > 500 {
+		return fmt.Errorf("delete_sync.max_batch 必须在 0~500 之间")
 	}
 
 	needAlist := false

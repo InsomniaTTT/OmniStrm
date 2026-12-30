@@ -137,6 +137,7 @@ type DeleteSyncManager struct {
 	lastWebhookAt   *time.Time
 	lastWebhookInfo string
 	suppressed      map[string]time.Time // OmniStrm 自身 sync_delete 刚删除的本地路径抑制表（防止 Emby 扫库回环）
+	inFlight        map[string]bool      // 正在执行远端删除的 remote_path 去重表（防止删整部美剧时 Episode/Season/Series 并发重复删）
 	autoDeleteTimes []time.Time          // 60 秒滑动窗口内自动删计数，用于批量熔断
 }
 
@@ -158,6 +159,7 @@ func NewDeleteSyncManager(statePath string, getCfg func() config.Config, getAlis
 		log:        log,
 		index:      map[string]StrmIndexEntry{},
 		suppressed: map[string]time.Time{},
+		inFlight:   map[string]bool{},
 	}
 	m.load()
 	return m
@@ -550,9 +552,9 @@ func (m *DeleteSyncManager) HandleWebhook(ctx context.Context, payload EmbyWebho
 	mode := dsCfg.EffectiveMode()
 	maxBatch := dsCfg.EffectiveMaxBatch()
 
-	// 检查自动删模式的 60 秒批量熔断保护
+	// 检查自动删模式的 60 秒批量熔断保护（max_batch == 0 表示关闭熔断，支持整部美剧批量删除）
 	trippedBreaker := false
-	if mode == "auto" {
+	if mode == "auto" && maxBatch > 0 {
 		m.mu.Lock()
 		m.pruneBurstLocked(now)
 		if len(m.autoDeleteTimes)+len(targets) > maxBatch {
@@ -590,13 +592,23 @@ func (m *DeleteSyncManager) HandleWebhook(ctx context.Context, payload EmbyWebho
 		}
 	}
 
-	// auto 模式且未触发熔断：直接移入 115 回收站
+	// auto 模式且未触发熔断：直接移入 115 回收站（并发去重，防止删整部美剧时 Episode/Season/Series 同时触发重复删）
 	var deletedPaths []string
 	var deletedTitles []string
 	var errs []string
 	for _, entry := range targets {
-		remDir, err := m.deleteRemote115(ctx, entry, dsCfg.EffectiveRemoveEmptyDir())
 		m.mu.Lock()
+		if m.inFlight[entry.RemotePath] {
+			m.mu.Unlock()
+			continue
+		}
+		m.inFlight[entry.RemotePath] = true
+		m.mu.Unlock()
+
+		remDir, err := m.deleteRemote115(ctx, entry, dsCfg.EffectiveRemoveEmptyDir())
+
+		m.mu.Lock()
+		delete(m.inFlight, entry.RemotePath)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", entry.Title, err))
 			m.appendHistoryLocked(DeleteLogEntry{
@@ -616,7 +628,7 @@ func (m *DeleteSyncManager) HandleWebhook(ctx context.Context, payload EmbyWebho
 			deletedTitles = append(deletedTitles, entry.Title)
 			detail := "已移入 115 回收站（保留 30 天）"
 			if remDir != "" {
-				detail += "，并清理空影片目录"
+				detail += "，并清理空目录 " + path.Base(remDir)
 			}
 			m.appendHistoryLocked(DeleteLogEntry{
 				ID:         GenerateWebhookToken()[:12],
@@ -914,19 +926,26 @@ func (m *DeleteSyncManager) deleteRemote115(ctx context.Context, entry StrmIndex
 		return "", fmt.Errorf("Alist 删除远端文件失败: %w", err)
 	}
 
-	// 若 parentDir 是源根目录下的子文件夹（如 /115/Movie/SomeMovie，绝不是 /115/Movie 本身），
-	// 强制刷新列举后若已无任何视频文件且无子目录，顺带清理该空影片文件夹。
+	// 若 parentDir 是源根目录下的子文件夹（如 /115/Movie/SomeMovie 或 /115/TVSeries/Show/Season 01），
+	// 向上逐级清理已无剩余视频与子目录的空文件夹（绝不删除 srcRoot 根目录本身）。
 	if removeEmptyDir && parentDir != srcRoot && strings.HasPrefix(parentDir, srcRoot+"/") {
-		items, lErr := client.List(ctx, parentDir, true)
-		if lErr == nil && !hasRemainingMediaOrDirs(items) {
-			grandParent := path.Dir(parentDir)
-			folderName := path.Base(parentDir)
-			if grandParent != "" && grandParent != "/" && strings.HasPrefix(grandParent, srcRoot) {
-				if rErr := client.Remove(ctx, grandParent, []string{folderName}); rErr == nil {
-					removedDir = parentDir
-					_, _ = client.List(ctx, grandParent, true)
-				}
+		curDir := parentDir
+		for curDir != srcRoot && strings.HasPrefix(curDir, srcRoot+"/") {
+			items, lErr := client.List(ctx, curDir, true)
+			if lErr != nil || hasRemainingMediaOrDirs(items) {
+				break
 			}
+			upDir := path.Dir(curDir)
+			folderName := path.Base(curDir)
+			if upDir == "" || upDir == "/" || (upDir != srcRoot && !strings.HasPrefix(upDir, srcRoot+"/")) {
+				break
+			}
+			if rErr := client.Remove(ctx, upDir, []string{folderName}); rErr != nil {
+				break
+			}
+			removedDir = curDir
+			_, _ = client.List(ctx, upDir, true)
+			curDir = upDir
 		}
 	} else {
 		_, _ = client.List(ctx, parentDir, true)
