@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"strm-gen/internal/alist"
 	"strm-gen/internal/config"
@@ -205,7 +206,8 @@ func TestDeleteSyncWebhookConfirmAutoAndBreaker(t *testing.T) {
 		t.Fatalf("circuit breaker result = %+v, want circuit_breaker with queued=2", res2)
 	}
 
-	// 4. MaxBatch == 0 disables circuit breaker (whole TV series deletion) and cleans empty Season + Show dirs
+	// 4. MaxBatch == 0 disables circuit breaker (whole TV series deletion) and uses 1-shot folder delete!
+	// Even if the HTTP request context is canceled immediately after HandleWebhook returns, async deletion succeeds.
 	cfg.DeleteSync.MaxBatch = 0
 	mu.Lock()
 	removed = nil
@@ -216,7 +218,8 @@ func TestDeleteSyncWebhookConfirmAutoAndBreaker(t *testing.T) {
 		_ = os.WriteFile(p, []byte("http://10.0.0.1:5244/d/115/Movie/ShowX/Season%2001/"+ep+".mkv\n"), 0o644)
 	}
 	mgr.RefreshIndex()
-	res3 := mgr.HandleWebhook(context.Background(), EmbyWebhookPayload{
+	reqCtx, cancelReq := context.WithCancel(context.Background())
+	res3 := mgr.HandleWebhook(reqCtx, EmbyWebhookPayload{
 		Event: "library.deleted",
 		Item: &EmbyWebhookObj{
 			Name: "ShowX",
@@ -224,22 +227,25 @@ func TestDeleteSyncWebhookConfirmAutoAndBreaker(t *testing.T) {
 			Type: "Series",
 		},
 	})
+	cancelReq() // Simulate Emby HttpClient closing connection immediately
 	if res3.Status != "deleted" || res3.Deleted != 3 {
 		t.Fatalf("max_batch=0 TV series delete result = %+v, want deleted=3", res3)
+	}
+	// Wait briefly for async 1-shot folder delete to complete
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(removed)
+		mu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
 	}
 	mu.Lock()
 	gotRemoved := append([]string(nil), removed...)
 	mu.Unlock()
-	foundShowDir := false
-	for _, p := range gotRemoved {
-		if p == "/115/Movie" {
-			t.Fatalf("must NEVER delete source root /115/Movie, got %v", gotRemoved)
-		}
-		if p == "/115/Movie/ShowX" {
-			foundShowDir = true
-		}
-	}
-	if !foundShowDir {
-		t.Fatalf("expected recursive cleanup of /115/Movie/ShowX, got %v", gotRemoved)
+	if len(gotRemoved) != 1 || gotRemoved[0] != "/115/Movie/ShowX" {
+		t.Fatalf("expected 1-shot folder delete of /115/Movie/ShowX, got %v", gotRemoved)
 	}
 }

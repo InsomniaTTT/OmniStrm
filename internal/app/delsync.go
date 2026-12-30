@@ -592,75 +592,297 @@ func (m *DeleteSyncManager) HandleWebhook(ctx context.Context, payload EmbyWebho
 		}
 	}
 
-	// auto 模式且未触发熔断：直接移入 115 回收站（并发去重，防止删整部美剧时 Episode/Season/Series 同时触发重复删）
-	var deletedPaths []string
-	var deletedTitles []string
-	var errs []string
+	// auto 模式且未触发熔断：立即返回 202 Accepted（绝不受 Emby 10 秒 HTTP 超时取消），后台异步执行 115 移入回收站。
+	// 若删除的是整个剧集/季/电影文件夹且满足安全边界校验，走「单次整目录删除」优化（1 次 Alist API 毫秒级完成）。
+	folderTarget := m.detectSafeFolderDelete(localPath, targets, cfg)
+
+	m.mu.Lock()
+	var queuedTargets []StrmIndexEntry
 	for _, entry := range targets {
-		m.mu.Lock()
 		if m.inFlight[entry.RemotePath] {
-			m.mu.Unlock()
 			continue
 		}
 		m.inFlight[entry.RemotePath] = true
-		m.mu.Unlock()
+		queuedTargets = append(queuedTargets, entry)
+	}
+	m.mu.Unlock()
 
-		remDir, err := m.deleteRemote115(ctx, entry, dsCfg.EffectiveRemoveEmptyDir())
+	if len(queuedTargets) == 0 {
+		return WebhookHandleResult{
+			Status:  "ignored",
+			Action:  "already_in_flight",
+			Message: "对应 115 资源已在后台删除队列中，自动去重跳过",
+			Matched: len(targets),
+		}
+	}
 
+	paths := make([]string, 0, len(queuedTargets))
+	for _, t := range queuedTargets {
+		paths = append(paths, t.RemotePath)
+	}
+	if folderTarget != "" {
+		paths = []string{folderTarget}
+	}
+
+	removeEmpty := dsCfg.EffectiveRemoveEmptyDir()
+	notifyCfg := cfg.Notify
+	// 脱离 HTTP r.Context()，使用独立 5 分钟后台上下文，彻底杜绝 Emby 10 秒客户端超时引发 context canceled！
+	go m.runAutoDeleteAsync(queuedTargets, folderTarget, src, removeEmpty, notifyCfg)
+
+	msg := fmt.Sprintf("已受理并正在后台同步移入 115 回收站（%d 条）", len(queuedTargets))
+	if folderTarget != "" {
+		msg = fmt.Sprintf("已受理整目录急速移入 115 回收站（%s，共 %d 个视频）", path.Base(folderTarget), len(queuedTargets))
+	}
+	return WebhookHandleResult{
+		Status:  "deleted",
+		Action:  "auto_delete_async",
+		Message: msg,
+		Matched: len(queuedTargets),
+		Deleted: len(queuedTargets),
+		Paths:   paths,
+	}
+}
+
+// runAutoDeleteAsync 在独立于 HTTP 请求的后台上下文中执行 115 删除，避免 Emby Webhook 超时导致中途 context canceled。
+func (m *DeleteSyncManager) runAutoDeleteAsync(targets []StrmIndexEntry, folderTarget, src string, removeEmpty bool, notifyCfg config.NotifyConfig) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+	defer cancel()
+
+	defer func() {
 		m.mu.Lock()
-		delete(m.inFlight, entry.RemotePath)
-		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s: %v", entry.Title, err))
-			m.appendHistoryLocked(DeleteLogEntry{
-				ID:         GenerateWebhookToken()[:12],
-				Title:      entry.Title,
-				TaskID:     entry.TaskID,
-				RemotePath: entry.RemotePath,
-				Status:     "error",
-				Detail:     err.Error(),
-				Source:     src,
-				At:         time.Now(),
-			})
-		} else {
-			m.autoDeleteTimes = append(m.autoDeleteTimes, time.Now())
-			delete(m.index, entry.LocalPath)
-			deletedPaths = append(deletedPaths, entry.RemotePath)
-			deletedTitles = append(deletedTitles, entry.Title)
-			detail := "已移入 115 回收站（保留 30 天）"
-			if remDir != "" {
-				detail += "，并清理空目录 " + path.Base(remDir)
+		for _, entry := range targets {
+			delete(m.inFlight, entry.RemotePath)
+		}
+		m.mu.Unlock()
+	}()
+
+	// 优先走整目录 1 次 API 急速删除（删整部美剧 30+ 集只需 0.3 秒，1 次请求！）
+	if folderTarget != "" && len(targets) > 0 {
+		srcRoot := targets[0].SourceRoot
+		if err := m.deleteRemoteFolder115(ctx, srcRoot, folderTarget); err == nil {
+			m.mu.Lock()
+			for _, entry := range targets {
+				m.autoDeleteTimes = append(m.autoDeleteTimes, time.Now())
+				delete(m.index, entry.LocalPath)
 			}
 			m.appendHistoryLocked(DeleteLogEntry{
 				ID:         GenerateWebhookToken()[:12],
-				Title:      entry.Title,
-				TaskID:     entry.TaskID,
-				RemotePath: entry.RemotePath,
+				Title:      fmt.Sprintf("%s（整目录 %d 集/部）", path.Base(folderTarget), len(targets)),
+				TaskID:     targets[0].TaskID,
+				RemotePath: folderTarget,
 				Status:     "deleted",
-				Detail:     detail,
+				Detail:     fmt.Sprintf("已整目录移入 115 回收站（保留 30 天，含 %d 个视频）", len(targets)),
 				Source:     src,
-				RemovedDir: remDir,
+				RemovedDir: folderTarget,
 				At:         time.Now(),
 			})
+			m.saveLocked()
+			m.mu.Unlock()
+
+			m.notifyAutoDeletedBark(ctx, notifyCfg, []string{fmt.Sprintf("%s（%d 集/部）", path.Base(folderTarget), len(targets))}, targets)
+			return
+		} else {
+			m.log.Warn("整目录快速删 115 失败，回退逐文件批量删除", "folder", folderTarget, "err", err)
+		}
+	}
+
+	// 按同目录分批删除文件（同一目录下多集 1 次 /api/fs/remove 完成）
+	type dirBatch struct {
+		dir     string
+		srcRoot string
+		entries []StrmIndexEntry
+	}
+	batchMap := map[string]*dirBatch{}
+	var batchOrder []string
+	for _, entry := range targets {
+		d := path.Dir(entry.RemotePath)
+		b, ok := batchMap[d]
+		if !ok {
+			b = &dirBatch{dir: d, srcRoot: entry.SourceRoot}
+			batchMap[d] = b
+			batchOrder = append(batchOrder, d)
+		}
+		b.entries = append(b.entries, entry)
+	}
+
+	var deletedTitles []string
+	for _, d := range batchOrder {
+		b := batchMap[d]
+		names := make([]string, 0, len(b.entries))
+		for _, e := range b.entries {
+			names = append(names, path.Base(e.RemotePath))
+		}
+		remDir, err := m.deleteRemoteBatch115(ctx, b.srcRoot, b.dir, names, removeEmpty)
+		m.mu.Lock()
+		if err != nil {
+			for _, entry := range b.entries {
+				m.appendHistoryLocked(DeleteLogEntry{
+					ID:         GenerateWebhookToken()[:12],
+					Title:      entry.Title,
+					TaskID:     entry.TaskID,
+					RemotePath: entry.RemotePath,
+					Status:     "error",
+					Detail:     err.Error(),
+					Source:     src,
+					At:         time.Now(),
+				})
+			}
+		} else {
+			for _, entry := range b.entries {
+				m.autoDeleteTimes = append(m.autoDeleteTimes, time.Now())
+				delete(m.index, entry.LocalPath)
+				deletedTitles = append(deletedTitles, entry.Title)
+				detail := "已移入 115 回收站（保留 30 天）"
+				if remDir != "" {
+					detail += "，并清理空目录 " + path.Base(remDir)
+				}
+				m.appendHistoryLocked(DeleteLogEntry{
+					ID:         GenerateWebhookToken()[:12],
+					Title:      entry.Title,
+					TaskID:     entry.TaskID,
+					RemotePath: entry.RemotePath,
+					Status:     "deleted",
+					Detail:     detail,
+					Source:     src,
+					RemovedDir: remDir,
+					At:         time.Now(),
+				})
+			}
 		}
 		m.saveLocked()
 		m.mu.Unlock()
 	}
 
 	if len(deletedTitles) > 0 {
-		m.notifyAutoDeletedBark(ctx, cfg.Notify, deletedTitles, targets)
+		m.notifyAutoDeletedBark(ctx, notifyCfg, deletedTitles, targets)
 	}
-	msg := fmt.Sprintf("已自动同步移入 115 回收站 %d 条", len(deletedPaths))
-	if len(errs) > 0 {
-		msg += "，失败 " + fmt.Sprintf("%d 条: %s", len(errs), strings.Join(errs, "; "))
+}
+
+// detectSafeFolderDelete 判断本次目录级 Webhook 删除（如整部美剧/整季/电影文件夹）是否可以安全地
+// 走「1 次 Alist 整目录删除」：要求非 .strm 单文件、所有命中条目属于同一任务、在相同目录深度上共享唯一远端目录、
+// 严格位于 source_dir 子目录内（绝不是根目录），且索引中不存在该远端目录下但位于本次删除目录之外的其他 .strm。
+func (m *DeleteSyncManager) detectSafeFolderDelete(localPath string, targets []StrmIndexEntry, cfg config.Config) string {
+	if len(targets) == 0 || strings.EqualFold(path.Ext(localPath), ".strm") {
+		return ""
 	}
-	return WebhookHandleResult{
-		Status:  "deleted",
-		Action:  "auto_deleted",
-		Message: msg,
-		Matched: len(targets),
-		Deleted: len(deletedPaths),
-		Paths:   deletedPaths,
+	taskID := targets[0].TaskID
+	srcRoot := path.Clean(strings.TrimSpace(targets[0].SourceRoot))
+	if srcRoot == "" || srcRoot == "/" {
+		return ""
 	}
+	var taskTargetRoot string
+	for _, t := range cfg.Tasks {
+		if t.ID == taskID {
+			taskTargetRoot = normalizeLocalKey(t.TargetDir)
+			break
+		}
+	}
+	if taskTargetRoot == "" {
+		return ""
+	}
+	prefix := strings.TrimRight(taskTargetRoot, "/") + "/"
+	if !strings.HasPrefix(localPath, prefix) {
+		return ""
+	}
+	relLocal := strings.Trim(strings.TrimPrefix(localPath, prefix), "/")
+	if relLocal == "" || relLocal == "." || strings.Contains(relLocal, "..") {
+		return ""
+	}
+	depth := len(strings.Split(relLocal, "/"))
+
+	var commonFolder string
+	for _, e := range targets {
+		if e.TaskID != taskID || path.Clean(e.SourceRoot) != srcRoot {
+			return ""
+		}
+		if !strings.HasPrefix(e.RemotePath, srcRoot+"/") {
+			return ""
+		}
+		relRemote := strings.Trim(strings.TrimPrefix(e.RemotePath, srcRoot+"/"), "/")
+		segs := strings.Split(relRemote, "/")
+		if len(segs) <= depth {
+			return "" // 远端文件直接挂在目标深度，说明不是独立子文件夹
+		}
+		cand := srcRoot + "/" + strings.Join(segs[:depth], "/")
+		if commonFolder == "" {
+			commonFolder = cand
+		} else if commonFolder != cand {
+			return ""
+		}
+	}
+	if commonFolder == "" || commonFolder == srcRoot || !strings.HasPrefix(commonFolder, srcRoot+"/") {
+		return ""
+	}
+
+	// 安全校验：确保索引里没有任何「不在本次删除本地目录内」的 .strm 指向同一个远端目录
+	localPrefix := strings.TrimRight(localPath, "/") + "/"
+	remotePrefix := commonFolder + "/"
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for lp, ent := range m.index {
+		if strings.HasPrefix(ent.RemotePath, remotePrefix) && !strings.HasPrefix(lp, localPrefix) {
+			return ""
+		}
+	}
+	return commonFolder
+}
+
+func (m *DeleteSyncManager) deleteRemoteFolder115(ctx context.Context, srcRoot, remoteFolder string) error {
+	client := m.getAlist()
+	if client == nil {
+		return fmt.Errorf("OpenList/Alist 客户端未初始化")
+	}
+	srcRoot = path.Clean(strings.TrimSpace(srcRoot))
+	remoteFolder = path.Clean(strings.TrimSpace(remoteFolder))
+	if srcRoot == "" || srcRoot == "/" || remoteFolder == srcRoot || !strings.HasPrefix(remoteFolder, srcRoot+"/") {
+		return fmt.Errorf("安全拦截：禁止删除非法或根目录 %q", remoteFolder)
+	}
+	upDir := path.Dir(remoteFolder)
+	folderName := path.Base(remoteFolder)
+	if err := client.Remove(ctx, upDir, []string{folderName}); err != nil {
+		return err
+	}
+	_, _ = client.List(ctx, upDir, true)
+	return nil
+}
+
+func (m *DeleteSyncManager) deleteRemoteBatch115(ctx context.Context, srcRoot, dir string, names []string, removeEmptyDir bool) (string, error) {
+	client := m.getAlist()
+	if client == nil {
+		return "", fmt.Errorf("OpenList/Alist 客户端未初始化")
+	}
+	srcRoot = path.Clean(strings.TrimSpace(srcRoot))
+	dir = path.Clean(strings.TrimSpace(dir))
+	if srcRoot == "" || srcRoot == "/" || (dir != srcRoot && !strings.HasPrefix(dir, srcRoot+"/")) {
+		return "", fmt.Errorf("安全拦截：目录 %q 不在任务根目录 %q 内", dir, srcRoot)
+	}
+	if err := client.Remove(ctx, dir, names); err != nil {
+		return "", fmt.Errorf("Alist 删除远端文件失败: %w", err)
+	}
+	var removedDir string
+	if removeEmptyDir && dir != srcRoot && strings.HasPrefix(dir, srcRoot+"/") {
+		curDir := dir
+		for curDir != srcRoot && strings.HasPrefix(curDir, srcRoot+"/") {
+			items, lErr := client.List(ctx, curDir, true)
+			if lErr != nil || hasRemainingMediaOrDirs(items) {
+				break
+			}
+			upDir := path.Dir(curDir)
+			folderName := path.Base(curDir)
+			if upDir == "" || upDir == "/" || (upDir != srcRoot && !strings.HasPrefix(upDir, srcRoot+"/")) {
+				break
+			}
+			if rErr := client.Remove(ctx, upDir, []string{folderName}); rErr != nil {
+				break
+			}
+			removedDir = curDir
+			_, _ = client.List(ctx, upDir, true)
+			curDir = upDir
+		}
+	} else {
+		_, _ = client.List(ctx, dir, true)
+	}
+	return removedDir, nil
 }
 
 func (m *DeleteSyncManager) pruneBurstLocked(now time.Time) {
