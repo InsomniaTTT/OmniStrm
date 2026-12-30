@@ -54,6 +54,7 @@ type SyncSummary struct {
 type Hooks interface {
 	GetConfig() config.Config
 	RefreshEmby(ctx context.Context) error
+	OnIngestDone(ctx context.Context, item wishlist.WishItem)
 }
 
 type cachedEpList struct {
@@ -183,7 +184,21 @@ func (m *Manager) AddByID(ctx context.Context, siteKey, vodID string, autoFollow
 		return nil, 0, err
 	}
 	if newEps > 0 {
-		go m.triggerEmbyRefresh()
+		go func(sh TrackedShow, added int) {
+			m.triggerEmbyRefresh()
+			nCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			title := sh.Title
+			if sh.EpisodeCount > 0 {
+				title = fmt.Sprintf("%s（%d 集/期）", sh.Title, sh.EpisodeCount)
+			}
+			m.hooks.OnIngestDone(nCtx, wishlist.WishItem{
+				Title:       title,
+				TargetLabel: "综艺追剧 (reality TV)",
+				TargetPath:  m.EffectiveTargetDir(),
+				SizeText:    sh.Remarks,
+			})
+		}(*show, newEps)
 	}
 	return show, newEps, nil
 }
@@ -274,10 +289,23 @@ func (m *Manager) SyncNow(ctx context.Context, includeAutoLatest bool) (*SyncSum
 				continue
 			}
 			checkedKeys[s.Key] = true
-			_, addedEps, wErr := m.writeShowToDisk(ctx, vod, s.AutoFollow, s.AddedBy)
+			updatedShow, addedEps, wErr := m.writeShowToDisk(ctx, vod, s.AutoFollow, s.AddedBy)
 			if wErr == nil && addedEps > 0 {
 				sum.NewEpisodes += addedEps
 				m.log.Info("TVBox 追更发现新集", "show", s.Title, "new_eps", addedEps)
+				if s.AddedBy == "manual" && updatedShow != nil {
+					go func(sh TrackedShow, added int) {
+						m.triggerEmbyRefresh()
+						nCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+						defer cancel()
+						m.hooks.OnIngestDone(nCtx, wishlist.WishItem{
+							Title:       fmt.Sprintf("%s（新增 %d 期）", sh.Title, added),
+							TargetLabel: "综艺追剧 (reality TV)",
+							TargetPath:  m.EffectiveTargetDir(),
+							SizeText:    sh.Remarks,
+						})
+					}(*updatedShow, addedEps)
+				}
 			}
 		}
 	}
