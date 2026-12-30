@@ -165,3 +165,40 @@ func TestDoRetryBehavior(t *testing.T) {
 		})
 	}
 }
+
+func TestRemove(t *testing.T) {
+	var gotDir string
+	var gotNames []string
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/fs/remove" {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		gotAuth = r.Header.Get("Authorization")
+		var req fsRemoveReq
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatalf("decode req: %v", err)
+		}
+		gotDir = req.Dir
+		gotNames = req.Names
+		_ = json.NewEncoder(w).Encode(map[string]any{"code": 200, "message": "success"})
+	}))
+	defer srv.Close()
+
+	c := New(srv.URL, "secret-tok", 0, "ua")
+	if err := c.Remove(context.Background(), "/115/Movie/Demo", []string{"demo.mkv"}); err != nil {
+		t.Fatalf("Remove failed: %v", err)
+	}
+	if gotAuth != "secret-tok" || gotDir != "/115/Movie/Demo" || len(gotNames) != 1 || gotNames[0] != "demo.mkv" {
+		t.Fatalf("unexpected remove payload: auth=%q dir=%q names=%v", gotAuth, gotDir, gotNames)
+	}
+	if err := c.Remove(context.Background(), "relative", []string{"a.mkv"}); err == nil {
+		t.Fatal("expected error for relative dir")
+	}
+	if err := c.Remove(context.Background(), "/115/Movie", []string{"../evil.mkv"}); err == nil {
+		t.Fatal("expected error for traversal name")
+	}
+	if err := c.Remove(context.Background(), "/115/Movie", nil); err == nil {
+		t.Fatal("expected error for empty names")
+	}
+}

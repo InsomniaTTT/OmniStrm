@@ -200,7 +200,9 @@
       pane.classList.toggle('hidden', pane.dataset.spane !== currentSettingsTab);
     });
     $('btn-save-global')?.classList.toggle('hidden', currentSettingsTab === 'security');
-    if (currentSettingsTab === 'cloud') {
+    if (currentSettingsTab === 'media') {
+      loadDeleteSyncState().catch(() => {});
+    } else if (currentSettingsTab === 'cloud') {
       loadQuarkStatusCard().catch(() => {});
     } else if (currentSettingsTab === 'notify') {
       loadDaily4KState().catch(() => {});
@@ -269,6 +271,16 @@
     $('wish-torznab-key').value = config.wishlist?.torznab_key || '';
     $('emby-url').value = config.emby?.url || '';
     $('emby-key').value = config.emby?.api_key || '';
+
+    const ds = config.delete_sync || {};
+    $('delsync-enable').checked = !!ds.enable;
+    $('delsync-mode').value = ds.mode === 'auto' ? 'auto' : 'confirm';
+    $('delsync-max-batch').value = ds.max_batch || 5;
+    $('delsync-remove-empty').checked = ds.remove_empty_dir !== false;
+    $('delsync-emby-prefix').value = ds.emby_path_prefix || '/media';
+    $('delsync-local-prefix').value = ds.local_path_prefix || '/data/strm';
+    $('delsync-token').value = ds.webhook_token || '';
+    updateDeleteSyncWebhookURL();
 
     $('server-listen').value = config.server?.listen || ':8080';
 
@@ -1610,6 +1622,15 @@
           url: $('emby-url').value.trim(),
           api_key: $('emby-key').value.trim(),
         };
+        next.delete_sync = {
+          enable: $('delsync-enable').checked,
+          mode: $('delsync-mode').value === 'auto' ? 'auto' : 'confirm',
+          max_batch: Math.min(50, Math.max(1, parseInt($('delsync-max-batch').value, 10) || 5)),
+          remove_empty_dir: $('delsync-remove-empty').checked,
+          webhook_token: $('delsync-token').value.trim(),
+          emby_path_prefix: $('delsync-emby-prefix').value.trim() || '/media',
+          local_path_prefix: $('delsync-local-prefix').value.trim() || '/data/strm',
+        };
         next.wishlist = {
           pansou_url: $('wish-pansou-url').value.trim(),
           cookie_115: $('wish-cookie115').value.trim(),
@@ -1637,10 +1658,181 @@
           },
         };
       });
+      if (currentSettingsTab === 'media') loadDeleteSyncState().catch(() => {});
       if (currentSettingsTab === 'notify') loadDaily4KState().catch(() => {});
       toast('全局配置已保存并热加载');
     } catch (e) {
       toast(e.message, true);
+    }
+  };
+
+  // --- Emby 删片同步 115（纯 Webhook 驱动） ---
+  function updateDeleteSyncWebhookURL() {
+    const tok = ($('delsync-token')?.value || '').trim();
+    const el = $('delsync-webhook-url');
+    if (!el) return;
+    if (!tok) {
+      el.value = '';
+      return;
+    }
+    const base = (config?.notify?.public_url || location.origin).replace(/\/+$/, '');
+    el.value = `${base}/api/emby/webhook?token=${encodeURIComponent(tok)}`;
+  }
+
+  function renderDeleteSyncState(st) {
+    if (!st) return;
+    const parts = [`已索引 ${st.indexed_count || 0} 条 115 STRM`];
+    if (st.last_indexed_at) parts.push(`索引更新 ${fmtTime(st.last_indexed_at)}`);
+    if (st.last_webhook_at) {
+      parts.push(`最近回调 ${fmtTime(st.last_webhook_at)}（${st.last_webhook_info || '已接收'}）`);
+    } else {
+      parts.push('尚未收到 Webhook 回调');
+    }
+    const statusLine = $('delsync-status-line');
+    if (statusLine) statusLine.textContent = parts.join(' · ');
+
+    const pend = st.pending || [];
+    const cntEl = $('delsync-pending-count');
+    if (cntEl) {
+      cntEl.textContent = String(pend.length);
+      cntEl.className = 'badge ' + (pend.length > 0 ? 'amber' : 'gray');
+    }
+    $('btn-delsync-clear-pending')?.classList.toggle('hidden', pend.length === 0);
+
+    const pBox = $('delsync-pending-list');
+    if (pBox) {
+      if (!pend.length) {
+        pBox.innerHTML = '<div class="logs-empty">暂无待确认删除项</div>';
+      } else {
+        pBox.innerHTML = pend.map(it => `<div class="wish-hist-row">
+          <div class="wish-hist-main">
+            <div class="wish-hist-head">
+              <span class="badge amber">待确认删 115</span>
+              ${it.item_type ? `<span class="badge gray">${esc(it.item_type)}</span>` : ''}
+              <strong>${esc(it.title)}</strong>
+            </div>
+            <div class="wish-hist-sub">
+              <span>115：<code>${esc(it.remote_path)}</code></span>
+              <span>${esc(fmtTime(it.created_at))}</span>
+              ${it.reason ? `<span style="color:var(--warn)">${esc(it.reason)}</span>` : ''}
+            </div>
+          </div>
+          <div class="wish-hist-actions">
+            <button type="button" class="btn danger sm" data-ds-confirm="${esc(it.id)}" data-ds-title="${esc(it.title)}">确认删 115</button>
+            <button type="button" class="btn ghost sm" data-ds-ignore="${esc(it.id)}">忽略</button>
+          </div>
+        </div>`).join('');
+      }
+    }
+
+    const hist = st.history || [];
+    const hBox = $('delsync-history-list');
+    if (hBox) {
+      if (!hist.length) {
+        hBox.innerHTML = '<div class="logs-empty">暂无删片同步记录</div>';
+      } else {
+        hBox.innerHTML = hist.slice(0, 12).map(it => {
+          const cls = it.status === 'deleted' ? 'green' : (it.status === 'error' ? 'red' : 'gray');
+          const lbl = it.status === 'deleted' ? '已移入回收站' : (it.status === 'error' ? '失败' : '已忽略');
+          return `<div class="wish-hist-row">
+            <div class="wish-hist-main">
+              <div class="wish-hist-head">
+                <span class="badge ${cls}">${lbl}</span>
+                <strong>${esc(it.title)}</strong>
+              </div>
+              <div class="wish-hist-sub">
+                <span><code>${esc(it.remote_path)}</code></span>
+                <span>${esc(it.detail || '')}</span>
+                <span>${esc(fmtTime(it.at))}</span>
+              </div>
+            </div>
+          </div>`;
+        }).join('');
+      }
+    }
+  }
+
+  async function loadDeleteSyncState() {
+    const st = await api('/api/delsync/state');
+    renderDeleteSyncState(st);
+  }
+
+  $('delsync-token').oninput = updateDeleteSyncWebhookURL;
+  $('btn-delsync-gen-token').onclick = async () => {
+    try {
+      const res = await api('/api/delsync/gen-token', { method: 'POST' });
+      $('delsync-token').value = res.token || '';
+      updateDeleteSyncWebhookURL();
+      toast('已生成新 Webhook 令牌，请点击右上角「保存配置」生效');
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+  $('btn-delsync-copy-url').onclick = async () => {
+    const val = $('delsync-webhook-url').value.trim();
+    if (!val) { toast('请先生成 Webhook 令牌', true); return; }
+    try {
+      await navigator.clipboard.writeText(val);
+      toast('Webhook 回调地址已复制');
+    } catch {
+      $('delsync-webhook-url').select();
+      document.execCommand('copy');
+      toast('Webhook 回调地址已复制');
+    }
+  };
+  $('btn-delsync-rebuild').onclick = async () => {
+    const btn = $('btn-delsync-rebuild');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/delsync/rebuild', { method: 'POST' });
+      renderDeleteSyncState(res.state);
+      toast(`路径映射索引已刷新（共 ${res.indexed_count} 条 .strm，未删除任何文件）`);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  $('btn-delsync-refresh').onclick = () => loadDeleteSyncState().then(() => toast('已刷新待删队列')).catch(e => toast(e.message, true));
+  $('btn-delsync-clear-pending').onclick = async () => {
+    if (!confirm('确定忽略全部待删条目？（不会删除 115 任何文件）')) return;
+    try {
+      const res = await api('/api/delsync/pending/clear', { method: 'POST' });
+      renderDeleteSyncState(res.state);
+      toast(`已忽略 ${res.cleared} 条待删项`);
+    } catch (e) {
+      toast(e.message, true);
+    }
+  };
+  $('delsync-pending-list').onclick = async e => {
+    const confirmBtn = e.target.closest('button[data-ds-confirm]');
+    if (confirmBtn) {
+      const id = confirmBtn.dataset.dsConfirm;
+      const title = confirmBtn.dataset.dsTitle || id;
+      if (!confirm(`确定将《${title}》对应的 115 原视频移入回收站？（115 回收站保留 30 天可恢复）`)) return;
+      confirmBtn.disabled = true;
+      try {
+        const res = await api(`/api/delsync/pending/${encodeURIComponent(id)}/confirm`, { method: 'POST' });
+        renderDeleteSyncState(res.state);
+        toast(`已将《${title}》移入 115 回收站`);
+      } catch (err) {
+        toast(err.message, true);
+        confirmBtn.disabled = false;
+      }
+      return;
+    }
+    const ignoreBtn = e.target.closest('button[data-ds-ignore]');
+    if (ignoreBtn) {
+      const id = ignoreBtn.dataset.dsIgnore;
+      ignoreBtn.disabled = true;
+      try {
+        const res = await api(`/api/delsync/pending/${encodeURIComponent(id)}/ignore`, { method: 'POST' });
+        renderDeleteSyncState(res.state);
+        toast('已忽略该条目（保留 115 文件）');
+      } catch (err) {
+        toast(err.message, true);
+        ignoreBtn.disabled = false;
+      }
     }
   };
 

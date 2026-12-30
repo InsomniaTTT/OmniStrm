@@ -97,6 +97,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/quark/{token}/d/{path...}", s.serveQuarkPathStream)
 	s.mux.HandleFunc("HEAD /api/quark/{token}/d/{path...}", s.serveQuarkPathStream)
 	s.mux.HandleFunc("OPTIONS /api/quark/{token}/d/{path...}", s.serveQuarkPathStream)
+	// Emby / Jellyfin / OmniStrm.Webhook 删片回调接口（由独立 Webhook Token 鉴权，不做磁盘轮询）
+	s.mux.HandleFunc("POST /api/emby/webhook", s.embyWebhook)
 
 	// 受保护业务接口
 	s.mux.HandleFunc("GET /api/config", s.requireAuth(s.getConfig))
@@ -149,6 +151,12 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tvtracker/shows/{id}/check", s.requireAuth(s.tvTrackerCheckShow))
 	s.mux.HandleFunc("POST /api/tvtracker/shows/{id}/episodes/{ep}/submit", s.requireAuth(s.tvTrackerSubmitEp))
 	s.mux.HandleFunc("POST /api/tvtracker/shows/{id}/episodes/{ep}/ignore", s.requireAuth(s.tvTrackerIgnoreEp))
+	s.mux.HandleFunc("GET /api/delsync/state", s.requireAuth(s.deleteSyncState))
+	s.mux.HandleFunc("POST /api/delsync/rebuild", s.requireAuth(s.deleteSyncRebuild))
+	s.mux.HandleFunc("POST /api/delsync/gen-token", s.requireAuth(s.deleteSyncGenToken))
+	s.mux.HandleFunc("POST /api/delsync/pending/clear", s.requireAuth(s.deleteSyncClear))
+	s.mux.HandleFunc("POST /api/delsync/pending/{id}/confirm", s.requireAuth(s.deleteSyncConfirm))
+	s.mux.HandleFunc("POST /api/delsync/pending/{id}/ignore", s.requireAuth(s.deleteSyncIgnore))
 	s.mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.postAuthPassword))
 	s.mux.HandleFunc("PUT /api/auth/settings", s.requireAuth(s.putAuthSettings))
 
@@ -1402,6 +1410,127 @@ func (s *Server) tvTrackerIgnoreEp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// --- Emby Webhook 删片同步 115 ---
+
+func (s *Server) embyWebhook(w http.ResponseWriter, r *http.Request) {
+	tok := strings.TrimSpace(r.URL.Query().Get("token"))
+	if tok == "" {
+		tok = strings.TrimSpace(r.Header.Get("X-Webhook-Token"))
+	}
+	if !s.app.DeleteSync().VerifyToken(tok) {
+		writeError(w, http.StatusUnauthorized, "Webhook Token 无效或未配置")
+		return
+	}
+
+	var rawJSON []byte
+	ct := strings.ToLower(strings.TrimSpace(r.Header.Get("Content-Type")))
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		if err := r.ParseMultipartForm(2 << 20); err != nil {
+			writeError(w, http.StatusBadRequest, "解析 multipart Webhook 表单失败: "+err.Error())
+			return
+		}
+		rawJSON = []byte(strings.TrimSpace(r.FormValue("data")))
+	} else if strings.HasPrefix(ct, "application/x-www-form-urlencoded") {
+		r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+		if err := r.ParseForm(); err != nil {
+			writeError(w, http.StatusBadRequest, "解析表单失败: "+err.Error())
+			return
+		}
+		rawJSON = []byte(strings.TrimSpace(r.FormValue("data")))
+	} else {
+		b, err := io.ReadAll(io.LimitReader(r.Body, 2<<20))
+		if err != nil {
+			writeError(w, http.StatusBadRequest, "读取请求体失败")
+			return
+		}
+		rawJSON = b
+	}
+
+	var payload app.EmbyWebhookPayload
+	if err := json.Unmarshal(rawJSON, &payload); err != nil {
+		writeError(w, http.StatusBadRequest, "Webhook 载荷不是合法 JSON: "+err.Error())
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	res := s.app.DeleteSync().HandleWebhook(ctx, payload)
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) deleteSyncState(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.app.DeleteSync().State())
+}
+
+func (s *Server) deleteSyncRebuild(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	cnt := s.app.DeleteSync().RefreshIndex()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":        "ok",
+		"indexed_count": cnt,
+		"state":         s.app.DeleteSync().State(),
+	})
+}
+
+func (s *Server) deleteSyncGenToken(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]string{"token": app.GenerateWebhookToken()})
+}
+
+func (s *Server) deleteSyncConfirm(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	rec, err := s.app.DeleteSync().ConfirmPending(ctx, r.PathValue("id"))
+	if err != nil {
+		writeError(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"record": rec,
+		"state":  s.app.DeleteSync().State(),
+	})
+}
+
+func (s *Server) deleteSyncIgnore(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	if err := s.app.DeleteSync().IgnorePending(r.PathValue("id")); err != nil {
+		writeError(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status": "ok",
+		"state":  s.app.DeleteSync().State(),
+	})
+}
+
+func (s *Server) deleteSyncClear(w http.ResponseWriter, r *http.Request) {
+	if err := checkSameOrigin(r); err != nil {
+		writeError(w, http.StatusForbidden, err.Error())
+		return
+	}
+	n := s.app.DeleteSync().ClearPending()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":  "ok",
+		"cleared": n,
+		"state":   s.app.DeleteSync().State(),
+	})
 }
 
 // --- helpers ---

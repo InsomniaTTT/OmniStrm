@@ -18,15 +18,72 @@ import (
 
 // Config 是应用的顶层配置。
 type Config struct {
-	Server    ServerConfig         `yaml:"server" json:"server"`
-	Alist     AlistConfig          `yaml:"alist" json:"alist"`
-	Subtitle  SubtitleGlobalConfig `yaml:"subtitle,omitempty" json:"subtitle,omitempty"`
-	Emby      EmbyConfig           `yaml:"emby,omitempty" json:"emby,omitempty"`
-	Wishlist  WishlistConfig       `yaml:"wishlist,omitempty" json:"wishlist,omitempty"`
-	TVBox     TVBoxConfig          `yaml:"tvbox,omitempty" json:"tvbox,omitempty"`
-	Notify    NotifyConfig         `yaml:"notify,omitempty" json:"notify,omitempty"`
-	TVTracker TVTrackerConfig      `yaml:"tv_tracker,omitempty" json:"tv_tracker,omitempty"`
-	Tasks     []TaskConfig         `yaml:"tasks" json:"tasks"`
+	Server     ServerConfig         `yaml:"server" json:"server"`
+	Alist      AlistConfig          `yaml:"alist" json:"alist"`
+	Subtitle   SubtitleGlobalConfig `yaml:"subtitle,omitempty" json:"subtitle,omitempty"`
+	Emby       EmbyConfig           `yaml:"emby,omitempty" json:"emby,omitempty"`
+	Wishlist   WishlistConfig       `yaml:"wishlist,omitempty" json:"wishlist,omitempty"`
+	TVBox      TVBoxConfig          `yaml:"tvbox,omitempty" json:"tvbox,omitempty"`
+	Notify     NotifyConfig         `yaml:"notify,omitempty" json:"notify,omitempty"`
+	TVTracker  TVTrackerConfig      `yaml:"tv_tracker,omitempty" json:"tv_tracker,omitempty"`
+	DeleteSync DeleteSyncConfig     `yaml:"delete_sync,omitempty" json:"delete_sync,omitempty"`
+	Tasks      []TaskConfig         `yaml:"tasks" json:"tasks"`
+}
+
+// DeleteSyncConfig 描述 Emby/Jellyfin Webhook 触发的 115 同步删片配置（仅响应认证 Webhook，不做磁盘轮询）。
+type DeleteSyncConfig struct {
+	Enable          bool   `yaml:"enable,omitempty" json:"enable,omitempty"`                       // 是否启用 Webhook 同步删片
+	Mode            string `yaml:"mode,omitempty" json:"mode,omitempty"`                           // confirm（默认：先入待删队列人工确认）| auto（自动移入 115 回收站）
+	MaxBatch        int    `yaml:"max_batch,omitempty" json:"max_batch,omitempty"`                 // 60 秒窗口内单次自动删熔断上限，默认 5（超出自动降级为待删确认）
+	RemoveEmptyDir  *bool  `yaml:"remove_empty_dir,omitempty" json:"remove_empty_dir,omitempty"`   // 删完影片后若 115 影片子目录已无视频则顺带清理空目录，默认 true
+	WebhookToken    string `yaml:"webhook_token,omitempty" json:"webhook_token,omitempty"`         // Webhook 鉴权令牌（通过 ?token=... 或 X-Webhook-Token 校验）
+	EmbyPathPrefix  string `yaml:"emby_path_prefix,omitempty" json:"emby_path_prefix,omitempty"`   // Emby 容器内媒体根路径前缀，默认 /media
+	LocalPathPrefix string `yaml:"local_path_prefix,omitempty" json:"local_path_prefix,omitempty"` // OmniStrm 容器内本地 STRM 根路径前缀，默认 /data/strm
+}
+
+// EffectiveMode 返回生效的删片确认策略（默认 "confirm"）。
+func (d DeleteSyncConfig) EffectiveMode() string {
+	if strings.EqualFold(strings.TrimSpace(d.Mode), "auto") {
+		return "auto"
+	}
+	return "confirm"
+}
+
+// EffectiveMaxBatch 返回 60 秒窗口自动删熔断上限（默认 5，范围 1~50）。
+func (d DeleteSyncConfig) EffectiveMaxBatch() int {
+	if d.MaxBatch <= 0 {
+		return 5
+	}
+	if d.MaxBatch > 50 {
+		return 50
+	}
+	return d.MaxBatch
+}
+
+// EffectiveRemoveEmptyDir 返回是否清理无剩余视频的 115 影片子目录（默认 true）。
+func (d DeleteSyncConfig) EffectiveRemoveEmptyDir() bool {
+	if d.RemoveEmptyDir == nil {
+		return true
+	}
+	return *d.RemoveEmptyDir
+}
+
+// EffectiveEmbyPathPrefix 返回 Emby 容器内媒体根前缀（默认 "/media"）。
+func (d DeleteSyncConfig) EffectiveEmbyPathPrefix() string {
+	s := strings.TrimRight(strings.TrimSpace(d.EmbyPathPrefix), "/")
+	if s == "" {
+		return "/media"
+	}
+	return s
+}
+
+// EffectiveLocalPathPrefix 返回 OmniStrm 容器内 STRM 根前缀（默认 "/data/strm"）。
+func (d DeleteSyncConfig) EffectiveLocalPathPrefix() string {
+	s := strings.TrimRight(strings.TrimSpace(d.LocalPathPrefix), "/")
+	if s == "" {
+		return "/data/strm"
+	}
+	return s
 }
 
 // NotifyConfig 描述 Bark（管理员 iPhone 发现提醒）与 Server酱 / 微信群（入库完成播报）推送及每日 4K 新片早报配置。
@@ -765,6 +822,12 @@ func (c *Config) Validate() error {
 	if pq := strings.ToLower(strings.TrimSpace(c.TVTracker.PreferQuality)); pq != "" && pq != "2160p" && pq != "2160p_only" && pq != "1080p" {
 		return fmt.Errorf("tv_tracker.prefer_quality 非法 %q（可选 2160p / 2160p_only / 1080p）", c.TVTracker.PreferQuality)
 	}
+	if dm := strings.ToLower(strings.TrimSpace(c.DeleteSync.Mode)); dm != "" && dm != "confirm" && dm != "auto" {
+		return fmt.Errorf("delete_sync.mode 非法 %q（可选 confirm / auto）", c.DeleteSync.Mode)
+	}
+	if c.DeleteSync.MaxBatch < 0 || c.DeleteSync.MaxBatch > 50 {
+		return fmt.Errorf("delete_sync.max_batch 必须在 0~50 之间")
+	}
 
 	needAlist := false
 	seen := map[string]bool{}
@@ -1052,6 +1115,10 @@ func (c *Config) Normalize() {
 	}
 	c.Emby.URL = strings.TrimRight(strings.TrimSpace(c.Emby.URL), "/")
 	c.Emby.APIKey = strings.TrimSpace(c.Emby.APIKey)
+	c.DeleteSync.Mode = strings.ToLower(strings.TrimSpace(c.DeleteSync.Mode))
+	c.DeleteSync.WebhookToken = strings.TrimSpace(c.DeleteSync.WebhookToken)
+	c.DeleteSync.EmbyPathPrefix = strings.TrimRight(strings.TrimSpace(c.DeleteSync.EmbyPathPrefix), "/")
+	c.DeleteSync.LocalPathPrefix = strings.TrimRight(strings.TrimSpace(c.DeleteSync.LocalPathPrefix), "/")
 	c.Wishlist.PanSouURL = strings.TrimRight(strings.TrimSpace(c.Wishlist.PanSouURL), "/")
 	c.Wishlist.Cookie115 = strings.TrimSpace(c.Wishlist.Cookie115)
 	c.Wishlist.TorznabURL = strings.TrimSpace(c.Wishlist.TorznabURL)

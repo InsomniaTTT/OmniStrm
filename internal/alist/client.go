@@ -243,6 +243,34 @@ func (c *Client) List(ctx context.Context, path string, refresh bool) ([]FsItem,
 	return data.Content, nil
 }
 
+type fsRemoveReq struct {
+	Dir   string   `json:"dir"`
+	Names []string `json:"names"`
+}
+
+// Remove 调用 /api/fs/remove 删除指定目录下的文件或子目录（115 网盘会移入回收站保留 30 天）。
+func (c *Client) Remove(ctx context.Context, dir string, names []string) error {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || !strings.HasPrefix(dir, "/") {
+		return fmt.Errorf("remove dir %q 非法", dir)
+	}
+	var cleaned []string
+	for _, n := range names {
+		n = strings.TrimSpace(n)
+		if n == "" || n == "." || n == ".." || strings.ContainsAny(n, "/\\") {
+			return fmt.Errorf("remove name %q 非法", n)
+		}
+		cleaned = append(cleaned, n)
+	}
+	if len(cleaned) == 0 {
+		return fmt.Errorf("remove names 不能为空")
+	}
+	return c.do(ctx, http.MethodPost, "/api/fs/remove", fsRemoveReq{
+		Dir:   dir,
+		Names: cleaned,
+	}, nil)
+}
+
 type meData struct {
 	BasePath string `json:"base_path"`
 }

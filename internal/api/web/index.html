@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.1.0">
+  <link rel="stylesheet" href="/styles.css?v=5.2.0">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -452,6 +452,86 @@
               </div>
             </div>
             <div id="emby-test-result" class="inline-result hidden"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-tree"></span>Emby 删片同步 115（纯 Webhook 驱动）</h3>
+                <p class="muted" id="delsync-status-line">仅响应认证 Webhook（兼容 OmniStrm.Webhook 开源插件 / Emby Premiere / Jellyfin），绝不做磁盘轮询</p>
+              </div>
+              <div class="head-actions">
+                <button type="button" class="btn ghost sm" id="btn-delsync-rebuild" title="只读扫描本地 .strm 建立 115 路径映射字典，不会删除任何文件">刷新路径索引</button>
+                <button type="button" class="btn ghost sm" id="btn-delsync-refresh">刷新队列</button>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field full">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="delsync-enable">
+                  <span><strong>启用 Emby Webhook 删片同步 115</strong>（删除均移入 115 回收站保留 30 天）</span>
+                </label>
+              </div>
+              <div class="field">
+                <label for="delsync-mode">收到删片 Webhook 后的处理策略</label>
+                <select id="delsync-mode">
+                  <option value="confirm" selected>先入待删列表，人工确认后再删 115（推荐）</option>
+                  <option value="auto">自动移入 115 回收站（带批量熔断保护）</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="delsync-max-batch">60 秒批量熔断上限（部）</label>
+                <input id="delsync-max-batch" type="number" min="1" max="50" value="5" placeholder="5">
+              </div>
+              <div class="field">
+                <label for="delsync-emby-prefix">Emby 容器媒体根路径</label>
+                <input id="delsync-emby-prefix" placeholder="/media">
+              </div>
+              <div class="field">
+                <label for="delsync-local-prefix">OmniStrm 本地 STRM 根路径</label>
+                <input id="delsync-local-prefix" placeholder="/data/strm">
+              </div>
+              <div class="field full">
+                <label class="checkbox-inline">
+                  <input type="checkbox" id="delsync-remove-empty" checked>
+                  <span>删完影片文件后，若 115 影片子目录已无剩余视频则顺带清理空目录（绝不删除根媒体库目录）</span>
+                </label>
+              </div>
+              <div class="field full">
+                <label for="delsync-token">Webhook 密钥（Token）</label>
+                <div class="input-with-action">
+                  <input id="delsync-token" placeholder="点击右侧生成随机令牌，保存配置后生效" autocomplete="off">
+                  <button type="button" class="btn ghost sm" id="btn-delsync-gen-token">生成令牌</button>
+                </div>
+              </div>
+              <div class="field full">
+                <label for="delsync-webhook-url">Webhook 回调地址（填入 Emby 插件或 Premiere/Jellyfin Webhook）</label>
+                <div class="input-with-action">
+                  <input id="delsync-webhook-url" readonly placeholder="请先生成并保存 Webhook 密钥">
+                  <button type="button" class="btn ghost sm" id="btn-delsync-copy-url">复制地址</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="divider-top" style="margin-top:14px;padding-top:12px">
+              <div class="card-head" style="margin-bottom:8px">
+                <div>
+                  <strong style="font-size:13.5px">待删确认列表</strong>
+                  <span class="badge amber" id="delsync-pending-count" style="margin-left:6px">0</span>
+                </div>
+                <button type="button" class="btn ghost sm hidden" id="btn-delsync-clear-pending">全部忽略</button>
+              </div>
+              <div id="delsync-pending-list" class="wish-hist-list">
+                <div class="logs-empty">暂无待确认删除项</div>
+              </div>
+            </div>
+
+            <div class="divider-top" style="margin-top:14px;padding-top:12px">
+              <div style="margin-bottom:8px"><strong style="font-size:13.5px">最近 Webhook 同步记录</strong></div>
+              <div id="delsync-history-list" class="wish-hist-list">
+                <div class="logs-empty">暂无删片同步记录</div>
+              </div>
+            </div>
           </div>
 
           <div class="card">
@@ -1411,6 +1491,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.1.0"></script>
+  <script src="/app.js?v=5.2.0"></script>
 </body>
 </html>

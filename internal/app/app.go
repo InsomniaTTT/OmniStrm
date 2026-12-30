@@ -70,6 +70,7 @@ type App struct {
 	daily4k        *notify.Daily4KRunner
 	tvTracker      *tvtracker.Manager
 	broadcast      *BroadcastManager
+	deleteSync     *DeleteSyncManager
 
 	updateMu sync.Mutex // 串行化配置更新（落盘 + 热加载），防止并发 PUT 导致磁盘与内存配置不一致
 
@@ -121,7 +122,12 @@ func New(cfgPath string, log *slog.Logger) (*App, error) {
 	a.daily4k = notify.NewDaily4KRunner(filepath.Join(filepath.Dir(cfgPath), "daily4k_notified.json"), a, log)
 	a.tvTracker = tvtracker.NewManager(filepath.Join(filepath.Dir(cfgPath), "tv_tracker.json"), a, log)
 	a.broadcast = NewBroadcastManager(filepath.Join(filepath.Dir(cfgPath), "broadcast_state.json"), a.Config, log)
+	a.deleteSync = NewDeleteSyncManager(filepath.Join(filepath.Dir(cfgPath), "delete_sync_state.json"), a.Config, a.GetAlistClient, log)
 	a.seedRecentBroadcastItems()
+	go func() {
+		n := a.deleteSync.RefreshIndex()
+		a.log.Info("已建立 Webhook 删片同步只读路径索引", "indexed_strm", n)
+	}()
 	a.registerSystemCronJobs()
 	a.sched.Start()
 	return a, nil
@@ -453,6 +459,7 @@ func (a *App) cloneConfigLocked() config.Config {
 	cp.Notify.Daily4K.Enable = copyBoolPtr(a.cfg.Notify.Daily4K.Enable)
 	cp.Notify.Daily4K.HideLocal = copyBoolPtr(a.cfg.Notify.Daily4K.HideLocal)
 	cp.TVTracker.Enable = copyBoolPtr(a.cfg.TVTracker.Enable)
+	cp.DeleteSync.RemoveEmptyDir = copyBoolPtr(a.cfg.DeleteSync.RemoveEmptyDir)
 	if len(a.cfg.TVBox.AutoSync.Categories) > 0 {
 		cp.TVBox.AutoSync.Categories = append([]string(nil), a.cfg.TVBox.AutoSync.Categories...)
 	}
@@ -783,6 +790,10 @@ func (a *App) executeTask(ctx context.Context, prep preparedRun) (stats *strm.St
 		} else if err := a.saveBaselineIfCurrent(prep.task.ID, key, res.Baseline); err != nil {
 			return stats, fmt.Errorf("更新基线快照失败: %w", err)
 		}
+	}
+	if a.deleteSync != nil && prep.task.EffectiveSourceType() == config.SourceOpenList {
+		selfDeleted := prep.task.SyncDelete && stats != nil && stats.Deleted > 0
+		a.deleteSync.SyncTaskIndex(prep.task, selfDeleted)
 	}
 	return stats, nil
 }
@@ -1189,6 +1200,11 @@ func (a *App) TVTracker() *tvtracker.Manager {
 // Broadcast 返回手动汇总推送（差量播报）管理器。
 func (a *App) Broadcast() *BroadcastManager {
 	return a.broadcast
+}
+
+// DeleteSync 返回纯 Webhook 驱动的 Emby 删片同步管理器。
+func (a *App) DeleteSync() *DeleteSyncManager {
+	return a.deleteSync
 }
 
 func (a *App) seedRecentBroadcastItems() {

@@ -47,6 +47,13 @@
 - **广告与小片过滤 + 净化片名**：自动过滤 `< min_video_size_mb` 的广告视频/Sample/蓝光菜单碎片，支持关键词/通配符黑名单及目录广告前缀净化。
 - **三大数据源完整保留**：`openlist`（OpenList/Alist API）、`tree_115`（115 目录树流式解析）、`local_fs`（本地/NFS/SMB 防唤醒扫描）。
 
+### 8. Emby / Jellyfin Webhook 删片同步 115（纯事件驱动，零扫盘风险）
+- **纯认证 Webhook 回调（`POST /api/emby/webhook`）**：严格拒绝不安全的磁盘消失轮询，仅在收到带独立 Token 鉴权的 `library.deleted` / `ItemDeleted` Webhook 时触发，原生兼容 **Emby Premiere**、**Jellyfin** 与随仓开源的官方 SDK 插件 [`emby-plugin/OmniStrm.Webhook`](emby-plugin/OmniStrm.Webhook/README.md)（免费版 Emby 4.8/4.9 可用）。
+- **多层防误删护栏**：
+  - 默认 **「先入待删列表 + Bark 提醒」**，管理员在 WebUI 一键点「确认删 115」或「忽略」，也可按需切换为自动移入 **115 回收站（保留 30 天可找回）**；
+  - **60 秒批量熔断上限**（默认 5 部，超出自动拦截转人工确认并推送告警）；
+  - **防回环与路径边界校验**：自动识别 OmniStrm 自身 `sync_delete` 清理，严格限制在任务子目录内，绝不删除媒体库根目录，删完影片后可选清理无剩余视频的空影片子目录。
+
 ---
 
 ## 小白零门槛部署指南（任选一种）
