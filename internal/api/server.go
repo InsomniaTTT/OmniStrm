@@ -482,7 +482,7 @@ func (s *Server) wishRecent4K(w http.ResponseWriter, r *http.Request) {
 
 var posterProxyClient = wishlist.NewIPv4HTTPClient(10 * time.Second)
 
-// wishPosterProxy 代理白名单域名的海报图片（如 doubanio.com），解决移动端浏览器防盗链破图问题。
+// wishPosterProxy 代理白名单域名的海报图片（如 doubanio.com），解决移动端浏览器防盗链与 img9 节点返回 HTML 拦截页破图问题。
 func (s *Server) wishPosterProxy(w http.ResponseWriter, r *http.Request) {
 	rawURL := strings.TrimSpace(r.URL.Query().Get("u"))
 	u, err := url.Parse(rawURL)
@@ -491,42 +491,74 @@ func (s *Server) wishPosterProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	host := strings.ToLower(u.Hostname())
-	allowed := strings.HasSuffix(host, ".doubanio.com") || host == "doubanio.com" ||
-		strings.HasSuffix(host, ".telesco.pe")
+	isDouban := strings.HasSuffix(host, ".doubanio.com") || host == "doubanio.com"
+	allowed := isDouban || strings.HasSuffix(host, ".telesco.pe")
 	if !allowed {
 		http.Error(w, "forbidden poster host", http.StatusForbidden)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+
+	// 豆瓣 img9 节点会对服务端 Go TLS 指纹返回 text/html 拦截页，而 img2/img3 托管完全相同的海报文件且直出 image/jpeg。
+	// 当请求为 doubanio.com 时，自动按高可用顺序尝试多个镜像节点直至拿到有效图片。
+	candidates := []string{u.String()}
+	if isDouban && strings.HasPrefix(host, "img") {
+		altHosts := []string{"img2.doubanio.com", "img3.doubanio.com", "img1.doubanio.com"}
+		seen := map[string]bool{}
+		var ordered []string
+		addHost := func(h string) {
+			if seen[h] {
+				return
+			}
+			seen[h] = true
+			cp := *u
+			cp.Host = h
+			ordered = append(ordered, cp.String())
+		}
+		if host != "img9.doubanio.com" {
+			addHost(host)
+		}
+		for _, ah := range altHosts {
+			addHost(ah)
+		}
+		addHost(host)
+		candidates = ordered
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
-	if err != nil {
-		http.Error(w, "bad request", http.StatusBadRequest)
-		return
+
+	var lastStatus = http.StatusBadGateway
+	for _, targetURL := range candidates {
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+		if reqErr != nil {
+			continue
+		}
+		req.Header.Set("User-Agent", config.DefaultUserAgent)
+		req.Header.Set("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
+		if isDouban {
+			req.Header.Set("Referer", "https://movie.douban.com/")
+		}
+		resp, doErr := posterProxyClient.Do(req)
+		if doErr != nil {
+			continue
+		}
+		ct := resp.Header.Get("Content-Type")
+		if resp.StatusCode == http.StatusOK && strings.HasPrefix(strings.ToLower(ct), "image/") {
+			defer func() { _ = resp.Body.Close() }()
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Cache-Control", "public, max-age=86400")
+			w.WriteHeader(http.StatusOK)
+			_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+			return
+		}
+		lastStatus = resp.StatusCode
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 16<<10))
+		_ = resp.Body.Close()
 	}
-	req.Header.Set("User-Agent", config.DefaultUserAgent)
-	if strings.HasSuffix(host, ".doubanio.com") {
-		req.Header.Set("Referer", "https://movie.douban.com/")
+	if lastStatus == http.StatusOK {
+		lastStatus = http.StatusBadGateway
 	}
-	resp, err := posterProxyClient.Do(req)
-	if err != nil {
-		http.Error(w, "upstream error", http.StatusBadGateway)
-		return
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		http.Error(w, "poster unavailable", resp.StatusCode)
-		return
-	}
-	ct := resp.Header.Get("Content-Type")
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		http.Error(w, "not an image", http.StatusBadGateway)
-		return
-	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "public, max-age=86400")
-	w.WriteHeader(http.StatusOK)
-	_, _ = io.Copy(w, io.LimitReader(resp.Body, 4<<20))
+	http.Error(w, "poster unavailable", lastStatus)
 }
 
 func (s *Server) wishTargets(w http.ResponseWriter, r *http.Request) {
