@@ -2,6 +2,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -853,11 +854,13 @@ func (s *Server) serveVodM3U8(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "upstream m3u8 error: "+err.Error(), http.StatusBadGateway)
 		return
 	}
+	body := []byte(m3u8Text)
 	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Ads-Stripped", strconv.Itoa(dropped))
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte(m3u8Text))
+	// 使用 http.ServeContent 输出精确 Content-Length、Accept-Ranges 与 Range/206 支持，
+	// 解决 Infuse 播放 HLS 302 报 "Server didn't report the size of the file" 问题。
+	http.ServeContent(w, r, "play.m3u8", time.Time{}, bytes.NewReader(body))
 }
 
 func (s *Server) tvboxState(w http.ResponseWriter, r *http.Request) {
