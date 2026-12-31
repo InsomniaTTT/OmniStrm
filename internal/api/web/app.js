@@ -1065,6 +1065,120 @@
     }
   }
 
+  let recent4kGroups = [];
+  let activeR4KGroup = null;
+
+  function normTitleStr(s, year) {
+    const rawName = String(s || '').toLowerCase()
+      .replace(/[\s·:：\-—_.,!！?？'"‘’“”()（）\[\]【】]/g, '');
+    return rawName ? `${rawName}|${year || ''}` : '';
+  }
+
+  function hasCJK(s) {
+    return /[\u4e00-\u9fff]/.test(String(s || ''));
+  }
+
+  function groupRecent4KMovies(items) {
+    const groups = [];
+    const byDouban = new Map();
+    const byImdb = new Map();
+    const byTitle = new Map();
+
+    for (const it of items) {
+      const dbId = String(it.douban_id || '').trim();
+      const imdbId = String(it.imdb_id || '').trim().toLowerCase();
+      const titleKey = normTitleStr(it.movie_title || it.title, it.year);
+      const origKey = it.original_title ? normTitleStr(it.original_title, it.year) : '';
+
+      let g = (dbId && byDouban.get(dbId))
+        || (imdbId && byImdb.get(imdbId))
+        || (titleKey && byTitle.get(titleKey))
+        || (origKey && byTitle.get(origKey))
+        || null;
+
+      if (!g) {
+        g = {
+          key: dbId ? `db:${dbId}` : (imdbId ? `imdb:${imdbId}` : `t:${titleKey || it.id}`),
+          movie_title: it.movie_title || it.title,
+          original_title: it.original_title || '',
+          year: it.year || '',
+          poster_url: it.poster_url || '',
+          douban_id: dbId,
+          douban_rating: Number(it.douban_rating || 0),
+          douban_votes: Number(it.douban_votes || 0),
+          douban_url: it.douban_url || '',
+          imdb_id: imdbId,
+          existing_local: [],
+          source_groups: [],
+          tags: [],
+          has115: false,
+          max_publish_unix: 0,
+          latest_publish_time: '',
+          max_seeders: 0,
+          max_score: 0,
+          resources: [],
+        };
+        groups.push(g);
+      }
+
+      if (dbId && !byDouban.has(dbId)) byDouban.set(dbId, g);
+      if (imdbId && !byImdb.has(imdbId)) byImdb.set(imdbId, g);
+      if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, g);
+      if (origKey && !byTitle.has(origKey)) byTitle.set(origKey, g);
+
+      g.resources.push(it);
+      if (!g.poster_url && it.poster_url) g.poster_url = it.poster_url;
+      if (hasCJK(it.movie_title) && !hasCJK(g.movie_title)) g.movie_title = it.movie_title;
+      if (!g.year && it.year) g.year = it.year;
+      if (!g.douban_id && dbId) g.douban_id = dbId;
+      if (!g.imdb_id && imdbId) g.imdb_id = imdbId;
+      const r = Number(it.douban_rating || 0);
+      if (r > g.douban_rating) {
+        g.douban_rating = r;
+        g.douban_votes = Number(it.douban_votes || 0);
+        if (it.douban_url) g.douban_url = it.douban_url;
+      } else if (!g.douban_url && it.douban_url) {
+        g.douban_url = it.douban_url;
+      }
+      if (it.kind === '115') g.has115 = true;
+      if (it.source_group && !g.source_groups.includes(it.source_group)) {
+        g.source_groups.push(it.source_group);
+      }
+      for (const loc of (it.existing_local || [])) {
+        if (!g.existing_local.includes(loc)) g.existing_local.push(loc);
+      }
+      for (const tg of (it.tags || [])) {
+        if (tg === '115 0秒秒存' || tg === 'VIP认证') continue;
+        if (!g.tags.includes(tg)) g.tags.push(tg);
+      }
+      if ((it.publish_unix || 0) > g.max_publish_unix) {
+        g.max_publish_unix = it.publish_unix || 0;
+        if (it.publish_time) g.latest_publish_time = it.publish_time;
+      }
+      if ((it.seeders || 0) > g.max_seeders) g.max_seeders = it.seeders || 0;
+      if ((it.score || 0) > g.max_score) g.max_score = it.score || 0;
+    }
+
+    for (const g of groups) {
+      g.resources.sort((a, b) => {
+        const a115 = a.kind === '115' ? 1 : 0;
+        const b115 = b.kind === '115' ? 1 : 0;
+        if (b115 !== a115) return b115 - a115;
+        if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
+        if ((b.seeders || 0) !== (a.seeders || 0)) return (b.seeders || 0) - (a.seeders || 0);
+        return (b.publish_unix || 0) - (a.publish_unix || 0);
+      });
+    }
+    return groups;
+  }
+
+  function formatPosterProxyURL(rawPoster) {
+    if (!rawPoster) return '';
+    return /doubanio\.com/i.test(rawPoster)
+      ? `/api/wish/poster?u=${encodeURIComponent(rawPoster)}`
+      : rawPoster;
+  }
+
   function renderRecent4K() {
     if (!recent4kData) return;
     const { items = [], warnings = [], generated_at, from_cache, elapsed_ms = 0, days = 30 } = recent4kData;
@@ -1075,7 +1189,6 @@
       if (yearScope === 'all') return true;
       const y = parseInt(it.year || '0', 10) || 0;
       if (yearScope === 'thisyear') return y >= curYear;
-      // recent2y: 近两年新片（保留年份未识别但近期上传的新片，过滤明显老片如 19xx/200x/201x）
       return y === 0 || y >= curYear - 1;
     };
 
@@ -1115,33 +1228,33 @@
       return true;
     });
 
-    filtered.sort((a, b) => {
+    const groups = groupRecent4KMovies(filtered);
+    groups.sort((a, b) => {
       if (sortBy === 'rating') {
-        const ra = Number(a.douban_rating || 0), rb = Number(b.douban_rating || 0);
-        if (rb !== ra) return rb - ra;
-        return (b.publish_unix || 0) - (a.publish_unix || 0);
+        if (b.douban_rating !== a.douban_rating) return b.douban_rating - a.douban_rating;
+        return b.max_publish_unix - a.max_publish_unix;
       }
       if (sortBy === 'score') {
-        if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
-        return Number(b.douban_rating || 0) - Number(a.douban_rating || 0);
+        if (b.max_score !== a.max_score) return b.max_score - a.max_score;
+        return b.douban_rating - a.douban_rating;
       }
       if (sortBy === 'seeders') {
-        if ((b.seeders || 0) !== (a.seeders || 0)) return (b.seeders || 0) - (a.seeders || 0);
-        return (b.publish_unix || 0) - (a.publish_unix || 0);
+        if (b.max_seeders !== a.max_seeders) return b.max_seeders - a.max_seeders;
+        return b.max_publish_unix - a.max_publish_unix;
       }
-      // date: 最新上架优先，同日按豆瓣评分与年份倒序
-      if ((b.publish_unix || 0) !== (a.publish_unix || 0)) return (b.publish_unix || 0) - (a.publish_unix || 0);
-      if (Number(b.douban_rating || 0) !== Number(a.douban_rating || 0)) return Number(b.douban_rating || 0) - Number(a.douban_rating || 0);
+      if (b.max_publish_unix !== a.max_publish_unix) return b.max_publish_unix - a.max_publish_unix;
+      if (b.douban_rating !== a.douban_rating) return b.douban_rating - a.douban_rating;
       return (parseInt(b.year || '0', 10) || 0) - (parseInt(a.year || '0', 10) || 0);
     });
+    recent4kGroups = groups;
 
-    const ratedCnt = filtered.filter(x => Number(x.douban_rating || 0) > 0).length;
+    const ratedCnt = groups.filter(g => g.douban_rating > 0).length;
     const oldRemasterCnt = items.length - yearScopedItems.length;
     const yearLabel = yearScope === 'thisyear' ? `${curYear}新片` : (yearScope === 'recent2y' ? `${curYear - 1}–${curYear}新片` : '全部年份');
-    const summaryParts = [`近 ${days} 天`, yearLabel, `${filtered.length} 部`];
+    const summaryParts = [`近 ${days} 天`, yearLabel, `${groups.length} 部电影（${filtered.length} 个源）`];
     if (ratedCnt > 0) summaryParts.push(`${ratedCnt} 部含豆瓣分`);
-    if (hiddenLocalCnt > 0) summaryParts.push(`已隐藏 ${hiddenLocalCnt} 部已有`);
-    if (oldRemasterCnt > 0) summaryParts.push(`另有 ${oldRemasterCnt} 部老片洗版`);
+    if (hiddenLocalCnt > 0) summaryParts.push(`已隐藏 ${hiddenLocalCnt} 条已有`);
+    if (oldRemasterCnt > 0) summaryParts.push(`另有 ${oldRemasterCnt} 条老片洗版`);
     const cacheText = from_cache
       ? `缓存 ${fmtShortTime(generated_at)}`
       : `${(elapsed_ms / 1000).toFixed(1)}s`;
@@ -1159,66 +1272,121 @@
     }
 
     const box = $('r4k-list');
-    if (!filtered.length) {
+    if (!groups.length) {
       box.innerHTML = '<div class="logs-empty" style="grid-column:1/-1">当前筛选下暂无 4K 电影，点「筛选 ▾」放宽条件或切「全部年份」查看。</div>';
       return;
     }
 
-    const shortSrcLabel = { pan115: '115 秒存', cn_magnet: '中文磁力', tpb: '海盗湾' };
-    box.innerHTML = filtered.map(it => {
-      const is115 = it.kind === '115';
-      const rating = Number(it.douban_rating || 0);
+    const shortSrcLabel = { pan115: '115秒存', cn_magnet: '中文磁力', tpb: '海盗湾' };
+    box.innerHTML = groups.map((g, idx) => {
+      const rating = g.douban_rating;
       const rCls = rating >= 7.5 ? 'high' : (rating >= 6.0 ? 'mid' : 'low');
-      const votesTip = it.douban_votes ? `豆瓣 ${rating.toFixed(1)}（${it.douban_votes.toLocaleString()} 人评价）` : '豆瓣电影评分';
-      const actionLabel = is115 ? '秒存 115' : '离线 115';
-      const rawPoster = it.poster_url || '';
-      const posterSrc = rawPoster && /doubanio\.com/i.test(rawPoster)
-        ? `/api/wish/poster?u=${encodeURIComponent(rawPoster)}`
-        : rawPoster;
+      const votesTip = g.douban_votes ? `豆瓣 ${rating.toFixed(1)}（${g.douban_votes.toLocaleString()} 人评价）` : '豆瓣电影评分';
+      const posterSrc = formatPosterProxyURL(g.poster_url);
       const posterHTML = posterSrc
-        ? `<img class="r4k-poster" src="${esc(posterSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="r4k-poster-empty" style="display:none"><span>4K</span><small>UHD</small></div>`
-        : `<div class="r4k-poster-empty"><span>4K</span><small>UHD</small></div>`;
+        ? `<img class="r4k-poster" src="${esc(posterSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="r4k-poster-empty" style="display:none"><span>4K UHD</span><small>${esc(g.movie_title)}</small></div>`
+        : `<div class="r4k-poster-empty"><span>4K UHD</span><small>${esc(g.movie_title)}</small></div>`;
       const ratingPill = rating > 0
-        ? (it.douban_url
-          ? `<a class="r4k-rating-pill ${rCls}" href="${esc(it.douban_url)}" target="_blank" rel="noopener noreferrer" title="${esc(votesTip)}">★ ${rating.toFixed(1)}</a>`
+        ? (g.douban_url
+          ? `<a class="r4k-rating-pill ${rCls}" href="${esc(g.douban_url)}" target="_blank" rel="noopener noreferrer" title="${esc(votesTip)}" onclick="event.stopPropagation()">★ ${rating.toFixed(1)}</a>`
           : `<span class="r4k-rating-pill ${rCls}" title="${esc(votesTip)}">★ ${rating.toFixed(1)}</span>`)
         : '';
+      const countText = g.resources.length > 1
+        ? `${g.resources.length} 个源`
+        : (g.has115 ? '115 秒存' : (shortSrcLabel[g.source_groups[0]] || '4K'));
+      const countPill = `<span class="r4k-count-pill ${g.has115 ? 'has115' : ''}">${esc(countText)}</span>`;
+      const localPill = g.existing_local.length
+        ? `<span class="r4k-local-pill" title="本地疑似已有：${esc(g.existing_local.join('；'))}">已有</span>`
+        : '';
 
-      const specBits = [];
-      for (const tg of (it.tags || [])) {
-        if (tg === '115 0秒秒存' || tg === 'VIP认证') continue;
-        specBits.push(tg);
-        if (specBits.length >= 2) break;
-      }
-      if (it.size_text) specBits.push(it.size_text);
-      if (it.seeders > 0) specBits.push(`做种 ${it.seeders}`);
-      if (it.publish_time) specBits.push(it.publish_time.slice(5));
+      const srcPills = g.source_groups.slice(0, 3).map(sg =>
+        `<span class="r4k-src-tag ${esc(sg)}">${esc(shortSrcLabel[sg] || sg)}</span>`
+      ).join('');
+      const dateBit = g.latest_publish_time ? `<span>${esc(g.latest_publish_time.slice(5))}</span>` : '';
+      const btnLabel = g.resources.length > 1
+        ? `${g.has115 ? '秒存 / 离线 115' : '离线 115'} (${g.resources.length})`
+        : (g.has115 ? '秒存 115' : '离线 115');
 
       return `<article class="r4k-card">
-        <div class="r4k-poster-wrap">
+        <div class="r4k-poster-wrap" data-r4k-open="${idx}" title="点击查看并选择具体资源">
           ${posterHTML}
           ${ratingPill}
+          ${countPill}
+          ${localPill}
         </div>
         <div class="r4k-body">
           <div class="r4k-title-row">
-            <span class="r4k-movie-name">${esc(it.movie_title || it.title)}</span>
-            ${it.year ? `<span class="r4k-year">${esc(it.year)}</span>` : ''}
-            ${it.existing_local?.length ? `<span class="badge amber" title="本地疑似已有：${esc(it.existing_local.join('；'))}">已有</span>` : ''}
+            <span class="r4k-movie-name" title="${esc(g.movie_title)}">${esc(g.movie_title)}</span>
+            ${g.year ? `<span class="r4k-year">${esc(g.year)}</span>` : ''}
           </div>
           <div class="r4k-spec-line">
-            <span class="r4k-src-tag ${esc(it.source_group)}">${esc(shortSrcLabel[it.source_group] || it.source)}</span>
-            ${specBits.length ? `<span>${esc(specBits.join(' · '))}</span>` : ''}
+            ${srcPills}
+            ${dateBit}
           </div>
-          <div class="r4k-raw-title" data-r4k-expand title="点击展开完整标题：${esc(it.title)}">${esc(it.title)}</div>
           <div class="r4k-card-actions">
-            ${buildItemTargetSelectHTML(it.kind, 'movie')}
-            <button type="button" class="btn ${is115 ? 'primary' : 'ghost'} sm" data-r4k-pick="${esc(it.id)}">${actionLabel}</button>
-            <button type="button" class="btn ghost sm subtle" data-r4k-search="${esc(it.movie_title || it.title)}" title="搜该片其他源">搜同名</button>
-            <button type="button" class="btn ghost sm subtle" data-r4k-copy="${esc(it.id)}" title="复制资源链接">复制</button>
+            <button type="button" class="btn ${g.has115 ? 'primary' : 'ghost'} sm r4k-pick-btn" data-r4k-open="${idx}">${esc(btnLabel)}</button>
           </div>
         </div>
       </article>`;
     }).join('');
+  }
+
+  function openR4KPickModal(groupIdx) {
+    const g = recent4kGroups[groupIdx];
+    if (!g) return;
+    activeR4KGroup = g;
+
+    const thumbBox = $('r4k-pick-poster');
+    const posterSrc = formatPosterProxyURL(g.poster_url);
+    thumbBox.innerHTML = posterSrc
+      ? `<img src="${esc(posterSrc)}" alt="" referrerpolicy="no-referrer" onerror="this.remove()">`
+      : '4K';
+
+    $('r4k-pick-title').textContent = g.year ? `${g.movie_title} (${g.year})` : g.movie_title;
+    const subBits = [`共 ${g.resources.length} 个 4K 资源可选`];
+    if (g.douban_rating > 0) subBits.push(`豆瓣 ${g.douban_rating.toFixed(1)}`);
+    if (g.existing_local.length) subBits.push(`本地疑似已有：${g.existing_local[0]}`);
+    $('r4k-pick-sub').textContent = subBits.join(' · ');
+
+    // 填充 115 存放目录（默认电影 Movie）
+    const sel = $('r4k-pick-target');
+    const targets115 = wishTargets.map((t, idx) => ({ t, idx })).filter(x => x.t.cloud !== 'quark');
+    if (targets115.length) {
+      const defIdx = pickDefaultTargetIdx('115', 'movie');
+      sel.innerHTML = targets115.map(({ t, idx }) =>
+        `<option value="${idx}" ${idx === defIdx ? 'selected' : ''}>${esc(t.label)}</option>`
+      ).join('');
+    } else {
+      sel.innerHTML = '<option value="">请先在系统设置中配置 115 目录</option>';
+    }
+
+    const shortSrcLabel = { pan115: '115 秒存', cn_magnet: '中文磁力', tpb: '海盗湾' };
+    $('r4k-pick-list').innerHTML = g.resources.map((it, rIdx) => {
+      const is115 = it.kind === '115';
+      const metaBits = [];
+      for (const tg of (it.tags || [])) {
+        if (tg === '115 0秒秒存' || tg === 'VIP认证') continue;
+        metaBits.push(tg);
+      }
+      if (it.size_text) metaBits.push(it.size_text);
+      if (it.seeders > 0) metaBits.push(`做种 ${it.seeders}`);
+      if (it.publish_time) metaBits.push(it.publish_time);
+      return `<div class="r4k-res-row">
+        <div class="r4k-res-main">
+          <div class="r4k-spec-line">
+            <span class="r4k-src-tag ${esc(it.source_group)}">${esc(shortSrcLabel[it.source_group] || it.source)}</span>
+            ${metaBits.length ? `<span>${esc(metaBits.join(' · '))}</span>` : ''}
+          </div>
+          <div class="r4k-raw-title">${esc(it.title)}</div>
+        </div>
+        <div class="r4k-res-actions">
+          <button type="button" class="btn ${is115 ? 'primary' : 'ghost'} sm" data-r4k-submit-idx="${rIdx}">${is115 ? '秒存 115' : '离线 115'}</button>
+          <button type="button" class="btn ghost sm" data-r4k-copy-idx="${rIdx}">复制</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    $('r4k-pick-mask').classList.add('show');
   }
 
   // --- reality TV (TVBox 追剧) ---
@@ -2253,25 +2421,31 @@
     recent4kSourceFilter = pill.dataset.r4kSrc;
     renderRecent4K();
   };
-  $('r4k-list').onclick = async e => {
-    const rawEl = e.target.closest('[data-r4k-expand]');
-    if (rawEl) {
-      rawEl.classList.toggle('expanded');
-      return;
-    }
-    const btn = e.target.closest('button');
-    if (!btn || !recent4kData) return;
-    const { r4kPick, r4kCopy, r4kSearch } = btn.dataset;
-    if (r4kSearch) {
-      $('wish-query').value = r4kSearch;
+  $('r4k-list').onclick = e => {
+    const trigger = e.target.closest('[data-r4k-open]');
+    if (!trigger) return;
+    const idx = parseInt(trigger.dataset.r4kOpen, 10);
+    if (Number.isFinite(idx)) openR4KPickModal(idx);
+  };
+  $('btn-r4k-pick-close').onclick = () => $('r4k-pick-mask').classList.remove('show');
+  $('r4k-pick-mask').onclick = e => { if (e.target === $('r4k-pick-mask')) $('r4k-pick-mask').classList.remove('show'); };
+  $('btn-r4k-pick-search').onclick = () => {
+    if (!activeR4KGroup) return;
+    const q = activeR4KGroup.movie_title || '';
+    $('r4k-pick-mask').classList.remove('show');
+    if (q) {
+      $('wish-query').value = q;
       $('wish-cat').value = 'movie';
       $('wish-search-form').requestSubmit();
-      return;
     }
-    const item = (recent4kData.items || []).find(r => r.id === (r4kPick || r4kCopy));
-    if (!item) return;
-
-    if (r4kCopy) {
+  };
+  $('r4k-pick-list').onclick = async e => {
+    const btn = e.target.closest('button');
+    if (!btn || !activeR4KGroup) return;
+    const { r4kSubmitIdx, r4kCopyIdx } = btn.dataset;
+    if (r4kCopyIdx !== undefined) {
+      const item = activeR4KGroup.resources[parseInt(r4kCopyIdx, 10)];
+      if (!item) return;
       try {
         await navigator.clipboard.writeText(item.url);
         toast('已复制资源链接');
@@ -2280,9 +2454,10 @@
       }
       return;
     }
-    if (r4kPick) {
-      const selEl = btn.closest('.r4k-card')?.querySelector('.item-target-select');
-      let target = selEl ? wishTargets[parseInt(selEl.value, 10)] : null;
+    if (r4kSubmitIdx !== undefined) {
+      const item = activeR4KGroup.resources[parseInt(r4kSubmitIdx, 10)];
+      if (!item) return;
+      let target = wishTargets[parseInt($('r4k-pick-target').value, 10)];
       if (!target || target.cloud === 'quark') {
         target = wishTargets.find(t => t.cloud !== 'quark');
       }
@@ -2309,7 +2484,7 @@
           }),
         });
         toast(item.kind === '115'
-          ? `已秒存到 ${target.source_path}，可在右上角「入库队列」查看进度`
+          ? `已秒存到 ${target.source_path}，可在「入库队列」查看进度`
           : `已推送 115 离线（目标 ${target.source_path}），可在「入库队列」查看进度`);
         await refreshWishList().catch(() => {});
         btn.textContent = '已提交 ✓';

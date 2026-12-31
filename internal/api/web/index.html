@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.2.3">
+  <link rel="stylesheet" href="/styles.css?v=5.3.0">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -821,6 +821,30 @@
     </main>
   </div>
 
+  <!-- 影视发现：选择具体资源离线/秒存 115 弹窗 -->
+  <div class="modal-mask" id="r4k-pick-mask">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <div class="r4k-pick-head">
+          <div id="r4k-pick-poster" class="r4k-pick-thumb-wrap"></div>
+          <div style="min-width:0">
+            <h3 id="r4k-pick-title">选择资源入库 115</h3>
+            <p class="muted" id="r4k-pick-sub" style="font-size:12.5px;margin-top:3px">同一影片的不同画质/来源已合并，请选择具体版本提交</p>
+          </div>
+        </div>
+        <button type="button" class="icon-btn" id="btn-r4k-pick-close" aria-label="关闭">✕</button>
+      </div>
+      <div class="r4k-pick-toolbar">
+        <label for="r4k-pick-target" style="font-size:12.5px;font-weight:700;color:var(--muted);white-space:nowrap">存放位置</label>
+        <select id="r4k-pick-target" class="item-target-select" style="flex:1;max-width:340px"></select>
+        <button type="button" class="btn ghost sm" id="btn-r4k-pick-search">搜更多同名源</button>
+      </div>
+      <div id="r4k-pick-list" class="wish-history-list queue-scroll" style="max-height:54vh">
+        <div class="logs-empty">暂无可用资源</div>
+      </div>
+    </div>
+  </div>
+
   <!-- 一键推送上新（Server酱 差量汇总）弹窗 -->
   <div class="modal-mask" id="broadcast-mask">
     <div class="modal">
@@ -1491,6 +1515,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.2.3"></script>
+  <script src="/app.js?v=5.3.0"></script>
 </body>
 </html>
