@@ -148,6 +148,16 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 		mu.Unlock()
 	}
 
+	// 0. 与 PanSou/海盗湾 并发预拉取豆瓣标准影视骨架（~0.3s 完成，绝不因 PanSou 耗时而触发 ctx 超时导致骨架为空）
+	var preSkel []searchSkeletonEntity
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		sCtx, sCancel := context.WithTimeout(ctx, 8*time.Second)
+		defer sCancel()
+		preSkel = buildSearchDoubanSkeleton(sCtx, hc, meta, opts.Cache)
+	}()
+
 	// 1. PanSou（中文磁力 + 115 分享秒存 + 夸克 4K 聚合；并发检索纠偏后的标准中英文片名）
 	if psURL := strings.TrimRight(strings.TrimSpace(opts.PanSouURL), "/"); psURL != "" && len(panSouQueries) > 0 {
 		wg.Add(1)
@@ -265,7 +275,7 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 	wg.Wait()
 
 	ranked := rankAndDedupResults(all, meta)
-	enrichSearchResultsWithMetaAndDouban(ctx, hc, ranked, meta, opts.Cache, opts.Tasks)
+	enrichSearchResultsWithMetaAndDouban(ctx, hc, ranked, meta, preSkel, opts.Cache, opts.Tasks)
 	counts := map[string]int{}
 	for _, r := range ranked {
 		counts[r.SourceGroup]++
@@ -476,36 +486,24 @@ func matchSkeletonEntity(rawTitle, extractedTitle, extractedYear, coreCNNorm, co
 	return best
 }
 
-// enrichSearchResultsWithMetaAndDouban 采用「先立豆瓣标准影视骨架 → 系列合集单独成卡 → 单部资源精准归桶 → 剩余补查与杂项收尾」
-// 四步归类，彻底解决多源脏标题导致的错合与碎卡刷屏问题。
-func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, results []SearchResult, meta *MediaMeta, cache *doubanRatingCache, tasks []config.TaskConfig) {
-	if len(results) == 0 {
-		return
+// buildSearchDoubanSkeleton 与资源搜索并发执行：拉取豆瓣标准影视骨架并通过精确 DoubanID 补齐评分，
+// 避免用模糊片名查豆瓣评分时把《哈利·波特与魔法石 (2026)》错误覆盖成《寻找哈利：魔法背后的匠心 (2026)》。
+func buildSearchDoubanSkeleton(ctx context.Context, hc *http.Client, meta *MediaMeta, cache *doubanRatingCache) []searchSkeletonEntity {
+	if hc == nil || meta == nil {
+		return nil
 	}
 	now := time.Now()
-	const (
-		doubanWebBase    = "https://www.douban.com"
-		doubanBase       = "https://movie.douban.com"
-		doubanMobileBase = "https://m.douban.com"
-	)
+	const doubanMobileBase = "https://m.douban.com"
 
-	// 推导系列核心名（如 "哈利·波特与魔法石" -> "哈利·波特"）与用户搜索年份提示
-	hintYear := ""
-	baseQ := ""
-	coreCN := ""
-	coreEng := ""
-	if meta != nil {
-		baseQ, hintYear = SplitQueryAndYear(meta.Query)
-		coreCN = extractSeriesCoreName(meta.Title)
-		if coreCN == "" {
-			coreCN = baseQ
-		}
-		coreEng = meta.OriginalTitle
+	baseQ, _ := SplitQueryAndYear(meta.Query)
+	coreCN := extractSeriesCoreName(meta.Title)
+	if coreCN == "" {
+		coreCN = baseQ
 	}
+	coreEng := meta.OriginalTitle
 	coreCNNorm := normalizeForLocalMatch(coreCN)
 	coreEngNorm := normalizeForLocalMatch(coreEng)
 
-	// Step 1: 从豆瓣联想一次性拉取该搜索词对应的真实影视骨架（如搜 HarryPotter2026 -> 哈利波特全系列多部 + 2026 剧版）
 	var skel []searchSkeletonEntity
 	skelByID := map[string]int{}
 	addDoubanItem := func(it doubanItem) {
@@ -536,45 +534,58 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 		skel = append(skel, e)
 	}
 
-	if hc != nil {
-		sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
-		var skelQueries []string
-		if coreCN != "" && hasHan(coreCN) {
-			skelQueries = append(skelQueries, strings.ReplaceAll(coreCN, "·", ""))
+	var skelQueries []string
+	seenSQ := map[string]bool{}
+	addSQ := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
 		}
-		if baseQ != "" && !strings.EqualFold(baseQ, strings.ReplaceAll(coreCN, "·", "")) {
-			skelQueries = append(skelQueries, baseQ)
+		k := strings.ToLower(s)
+		if !seenSQ[k] {
+			seenSQ[k] = true
+			skelQueries = append(skelQueries, s)
 		}
-		var skelMu sync.Mutex
-		var skelWG sync.WaitGroup
-		for _, sq := range skelQueries {
-			sq := sq
-			skelWG.Add(1)
-			go func() {
-				defer skelWG.Done()
-				list := fetchDoubanSuggestList(sCtx, hc, sq)
-				skelMu.Lock()
-				for _, it := range list {
-					addDoubanItem(it)
-				}
-				skelMu.Unlock()
-			}()
-		}
-		skelWG.Wait()
-		sCancel()
+	}
+	if coreCN != "" && hasHan(coreCN) {
+		addSQ(strings.ReplaceAll(coreCN, "·", ""))
+	}
+	if baseQ != "" {
+		addSQ(baseQ)
+	}
+	if coreEng != "" && !hasHan(coreEng) {
+		addSQ(coreEng)
 	}
 
-	// 并发补齐骨架中前 8 张标准卡的豆瓣评分（优先命中持久化缓存，0ms）
-	type ratingJob struct {
-		idx   int
-		key   string
-		title string
-		year  string
+	var skelMu sync.Mutex
+	var skelWG sync.WaitGroup
+	for _, sq := range skelQueries {
+		sq := sq
+		skelWG.Add(1)
+		go func() {
+			defer skelWG.Done()
+			qCtx, qCancel := context.WithTimeout(ctx, 4*time.Second)
+			list := fetchDoubanSuggestList(qCtx, hc, sq)
+			qCancel()
+			skelMu.Lock()
+			for _, it := range list {
+				addDoubanItem(it)
+			}
+			skelMu.Unlock()
+		}()
 	}
-	var rJobs []ratingJob
+	skelWG.Wait()
+
+	// 按精确 DoubanID 补齐评分（绝对不会用别的电影覆盖当前卡片的片名或海报！）
+	type idRatingJob struct {
+		idx int
+		id  string
+		ck  string
+	}
+	var rJobs []idRatingJob
 	for i := range skel {
-		ck := skel[i].NormTitle + "|" + skel[i].Year
-		if info, hit := cache.get(ck, now); hit && info.ID != "" {
+		ck := "id:" + skel[i].DoubanID
+		if info, hit := cache.get(ck, now); hit && info.ID == skel[i].DoubanID {
 			if info.Rating > 0 {
 				skel[i].Rating = info.Rating
 				skel[i].Votes = info.Votes
@@ -585,11 +596,10 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 			continue
 		}
 		if len(rJobs) < 8 {
-			rJobs = append(rJobs, ratingJob{idx: i, key: ck, title: skel[i].Title, year: skel[i].Year})
+			rJobs = append(rJobs, idRatingJob{idx: i, id: skel[i].DoubanID, ck: ck})
 		}
 	}
-	if len(rJobs) > 0 && hc != nil {
-		dCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+	if len(rJobs) > 0 {
 		var wg sync.WaitGroup
 		var mu sync.Mutex
 		for _, jb := range rJobs {
@@ -597,27 +607,112 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				jCtx, jCancel := context.WithTimeout(dCtx, 3000*time.Millisecond)
-				info, ok := lookupDoubanMovie(jCtx, hc, doubanWebBase, doubanBase, doubanMobileBase, jb.title, "", jb.year, now)
+				jCtx, jCancel := context.WithTimeout(ctx, 3*time.Second)
+				det := fetchDoubanRexxarDetail(jCtx, hc, doubanMobileBase, jb.id)
 				jCancel()
-				if ok && info.ID != "" {
-					if cache != nil {
-						cache.set(jb.key, info)
-					}
-					mu.Lock()
-					if info.Rating > 0 {
-						skel[jb.idx].Rating = info.Rating
-						skel[jb.idx].Votes = info.Votes
-					}
-					if skel[jb.idx].PosterURL == "" && info.PosterURL != "" {
-						skel[jb.idx].PosterURL = info.PosterURL
-					}
-					mu.Unlock()
+				if det == nil {
+					return
 				}
+				info := doubanInfo{
+					ID:        jb.id,
+					Title:     skel[jb.idx].Title,
+					Year:      skel[jb.idx].Year,
+					Rating:    det.Rating.Value,
+					Votes:     det.Rating.Count,
+					URL:       skel[jb.idx].URL,
+					PosterURL: skel[jb.idx].PosterURL,
+					FetchedAt: now,
+				}
+				if info.PosterURL == "" && det.Pic.Normal != "" {
+					info.PosterURL = det.Pic.Normal
+				}
+				if cache != nil {
+					cache.set(jb.ck, info)
+				}
+				mu.Lock()
+				if det.Rating.Value > 0 {
+					skel[jb.idx].Rating = det.Rating.Value
+					skel[jb.idx].Votes = det.Rating.Count
+				}
+				if skel[jb.idx].PosterURL == "" && det.Pic.Normal != "" {
+					skel[jb.idx].PosterURL = det.Pic.Normal
+				}
+				mu.Unlock()
 			}()
 		}
 		wg.Wait()
-		cancel()
+	}
+	return skel
+}
+
+// isDoubanTitleReasonableMatch 校验豆瓣查回来的片名是否与查询片名有基本字符重合，防止幕后纪录片/同名无关片污染缓存。
+func isDoubanTitleReasonableMatch(queryTitle, doubanTitle, doubanOrig string) bool {
+	qn := normalizeForLocalMatch(queryTitle)
+	if qn == "" {
+		return false
+	}
+	for _, cand := range []string{doubanTitle, doubanOrig} {
+		cn := normalizeForLocalMatch(cand)
+		if cn == "" {
+			continue
+		}
+		if cn == qn || strings.Contains(cn, qn) || strings.Contains(qn, cn) {
+			return true
+		}
+		// 汉字重合度校验（至少 60% 字符重合，拦住 "哈利波特与魔法石" vs "寻找哈利魔法背后的匠心"）
+		if hasHan(qn) && hasHan(cn) {
+			qr := []rune(qn)
+			cSet := map[rune]int{}
+			for _, r := range cn {
+				cSet[r]++
+			}
+			hit := 0
+			for _, r := range qr {
+				if cSet[r] > 0 {
+					hit++
+					cSet[r]--
+				}
+			}
+			if float64(hit)/float64(len(qr)) >= 0.65 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// enrichSearchResultsWithMetaAndDouban 采用「并发预拉豆瓣标准影视骨架 → 系列合集单独成卡 → IMDB/骨架精准归桶 → 剩余补查与杂项收尾」
+// 四步归类，彻底解决多源脏标题导致的错合与碎卡刷屏问题。
+func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, results []SearchResult, meta *MediaMeta, skel []searchSkeletonEntity, cache *doubanRatingCache, tasks []config.TaskConfig) {
+	if len(results) == 0 {
+		return
+	}
+	now := time.Now()
+	const (
+		doubanWebBase    = "https://www.douban.com"
+		doubanBase       = "https://movie.douban.com"
+		doubanMobileBase = "https://m.douban.com"
+	)
+
+	// 推导系列核心名（如 "哈利·波特与魔法石" -> "哈利·波特"）与用户搜索年份提示
+	hintYear := ""
+	baseQ := ""
+	coreCN := ""
+	coreEng := ""
+	if meta != nil {
+		baseQ, hintYear = SplitQueryAndYear(meta.Query)
+		coreCN = extractSeriesCoreName(meta.Title)
+		if coreCN == "" {
+			coreCN = baseQ
+		}
+		coreEng = meta.OriginalTitle
+	}
+	coreCNNorm := normalizeForLocalMatch(coreCN)
+	coreEngNorm := normalizeForLocalMatch(coreEng)
+
+	// 若调用方未预拉骨架（如单元测试直接调用），在此补拉一次
+	if len(skel) == 0 && hc != nil && meta != nil {
+		skel = buildSearchDoubanSkeleton(ctx, hc, meta, cache)
 	}
 
 	// 挑选系列封面兜底（优先骨架中第一张有海报的）
@@ -717,7 +812,7 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 			continue
 		}
 		ck := norm + "|" + yr
-		if info, hit := cache.get(ck, now); hit && info.ID != "" {
+		if info, hit := cache.get(ck, now); hit && info.ID != "" && isDoubanTitleReasonableMatch(mt, info.Title, info.OriginalTitle) {
 			extraCache[ck] = info
 			continue
 		}
@@ -740,7 +835,7 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 				jCtx, jCancel := context.WithTimeout(eCtx, 2500*time.Millisecond)
 				info, ok := lookupDoubanMovie(jCtx, hc, doubanWebBase, doubanBase, doubanMobileBase, jb.title, "", jb.year, now)
 				jCancel()
-				if ok && info.ID != "" {
+				if ok && info.ID != "" && isDoubanTitleReasonableMatch(jb.title, info.Title, info.OriginalTitle) {
 					if cache != nil {
 						cache.set(jb.key, info)
 					}

@@ -466,7 +466,7 @@ func (s *Server) wishSearch(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请输入片名、剧名或 IMDB 编号")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	res := s.app.Wishlist().Search(ctx, req.Query, req.Category)
 	writeJSON(w, http.StatusOK, res)
@@ -770,7 +770,7 @@ func (s *Server) quarkQRStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.app.Config()
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	st, err := quark.StartAlistQuarkQR(ctx, cfg.Alist.BaseURL, cfg.Alist.Token)
 	if err != nil {
@@ -786,7 +786,7 @@ func (s *Server) quarkQRConfirm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg := s.app.Config()
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	st, err := quark.ConfirmAlistQuarkQR(ctx, cfg.Alist.BaseURL, cfg.Alist.Token)
 	if err != nil {
@@ -847,7 +847,7 @@ func (s *Server) serveVodM3U8(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid signature", http.StatusForbidden)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	m3u8Text, dropped, err := s.app.TVBox().ServeCleanM3U8(ctx, siteKey, vodID, epIdx)
 	if err != nil {
@@ -1138,7 +1138,7 @@ func (s *Server) notifyTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "请先填写 Bark 推送地址、Server酱 SendKey 或微信群 Webhook")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	results := notify.Send(ctx, nil, cfg, notify.Message{
 		Title:    "✅ OmniStrm 推送通道测试成功",
@@ -1173,7 +1173,7 @@ func (s *Server) notifyTestIngest(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		_ = json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&override)
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
 	results, sampleTitle, err := s.app.TestIngestBroadcast(ctx, override)
 	if err != nil {

@@ -101,7 +101,7 @@ var (
 	reReleaseYear  = regexp.MustCompile(`(?:^|[^\d])((?:19\d{2}|20[0-3]\d))(?:[^\d]|$)`)
 	reTechCutoff        = regexp.MustCompile(`(?i)(?:^|[\s.\-_【\[\(（·])(?:2160p|1080p|720p|4k|uhd|blu-?ray|bdrip|remux|web-?dl|webrip|hdr10\+?|hdr|sdr|dv|dolby|h\.?265|x265|hevc|h\.?264|x264|iso|原盘|国语|粤语|双语|中字|简繁|特效字幕|杜比|高码|修复|无水印|完结|更新至|更至|更\d+[集期话]|全\s*\d+\s*[集期话]|mkv|mp4)(?:$|[\s.\-_】\]\)）·\d第])`)
 	reLeadingYearPrefix = regexp.MustCompile(`(?i)^((?:19|20)\d{2})\s*(?:4k|2160p|1080p|uhd|hdr)?\s*[|｜/·\-—:：]\s*`)
-	reLeadingDecor      = regexp.MustCompile(`^(?:[\s🎭🎬🗄🔥⭐★☆💎📀🎥🎞️📌🔴🟢🟡🔵▶►•·|/\-]+|(?:资源名称|片名|名称|电影|4K电影|推荐)\s*[:：]\s*)+`)
+	reLeadingDecor      = regexp.MustCompile(`^(?:[\s📺🎭🎬🗄🔥⭐★☆💎📀🎥🎞️📌🔴🟢🟡🔵▶►•·|/\-]+|(?:资源名称|片名|名称|电影|4K电影|推荐)\s*[:：]\s*)+`)
 	reBracketTag   = regexp.MustCompile(`^(?:\[[^\]]{1,28}\]|【[^】]{1,28}】)\s*`)
 	reCJKRun       = regexp.MustCompile(`[\p{Han}][\p{Han}0-9：:·\-—\s]{0,36}`)
 	reLatinWord    = regexp.MustCompile(`[A-Za-z][A-Za-z0-9'’:\-&,.\s]{1,60}`)
@@ -1984,6 +1984,7 @@ var (
 	reNFOTitle         = regexp.MustCompile(`(?is)<title>\s*([^<]{1,120}?)\s*</title>`)
 	reNFOOriginalTitle = regexp.MustCompile(`(?is)<originaltitle>\s*([^<]{1,120}?)\s*</originaltitle>`)
 	reNFOIMDBID        = regexp.MustCompile(`(?is)<(?:imdbid|imdb_id|uniqueid[^>]*type=["']imdb["'][^>]*)>\s*(tt\d{6,10})\s*</(?:imdbid|imdb_id|uniqueid)>`)
+	reEpisodeNFOFile   = regexp.MustCompile(`(?i)(?:S\d{1,2}E\d{1,3}|^season\d*\.nfo$)`)
 )
 
 type localLibEntry struct {
@@ -2005,6 +2006,10 @@ func parseNFOMetaBrief(nfoPath string) (titles []string, imdbID string) {
 		return nil, ""
 	}
 	text := string(buf[:n])
+	// 严禁把单集剧集 NFO（<episodedetails>，如 <title>第 1 集</title>）当成片名索引，避免跨剧误报「已有」
+	if strings.Contains(strings.ToLower(text), "<episodedetails") {
+		return nil, ""
+	}
 	if m := reNFOTitle.FindStringSubmatch(text); len(m) == 2 {
 		if t := normalizeForLocalMatch(html.UnescapeString(m[1])); len([]rune(t)) >= 2 {
 			titles = append(titles, t)
@@ -2080,9 +2085,11 @@ func buildLocalLibraryIndex(tasks []config.TaskConfig) []localLibEntry {
 				nfoRead := 0
 				for _, se := range subEnts {
 					seName := se.Name()
-					// 读取文件夹内前 2 个 .nfo（如 Clayface.2026...nfo、Proxies.2026...nfo、tvshow.nfo），
-					// 将 Emby 刮削出的中文名/外文原名/IMDB ID 挂到该影片条目上
+					// 优先读取电影 NFO 或剧集根目录 tvshow.nfo；跳过单集 S01E01.nfo / season.nfo
 					if !se.IsDir() && strings.EqualFold(filepath.Ext(seName), ".nfo") && nfoRead < 2 {
+						if reEpisodeNFOFile.MatchString(seName) {
+							continue
+						}
 						nfoTitles, imdbID := parseNFOMetaBrief(filepath.Join(fullPath, seName))
 						if len(nfoTitles) > 0 || imdbID != "" {
 							addEntry(label, norm, nfoTitles, imdbID)
@@ -2164,9 +2171,9 @@ func matchLocalLibraryIndex(idx []localLibEntry, title, origTitle, rawTitle, imd
 		// 3. 资源原始完整标题（如 "以他人之名 En nombre de otro (2026)"）包含本地 .nfo 的标准中文名或外文原名（如 "En nombre de otro"）
 		if !matched && rawNorm != "" {
 			for _, nt := range e.nfoTitles {
-				minLen := 6
+				minLen := 8
 				if hasHan(nt) {
-					minLen = 2
+					minLen = 3
 				}
 				if len([]rune(nt)) >= minLen && strings.Contains(rawNorm, nt) {
 					matched = true

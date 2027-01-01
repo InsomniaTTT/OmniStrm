@@ -219,6 +219,23 @@ func TestLocalLibraryIndex_NFOMatching(t *testing.T) {
 	if hits := matchLocalLibraryIndex(idx, "完全无关的电影", "", "Unrelated Movie (2026)", "tt99999999"); len(hits) != 0 {
 		t.Fatalf("unexpected false positive match: %v", hits)
 	}
+
+	// 3. 验证单集 <episodedetails> NFO（如 Alice.in.Borderland.S02E01.nfo <title>第 1 集</title>）绝不误命中其他剧集
+	aliceDir := filepath.Join(tmp, "Alice.in.Borderland.S02.2160p")
+	_ = os.MkdirAll(aliceDir, 0o755)
+	_ = os.WriteFile(filepath.Join(aliceDir, "Alice.in.Borderland.S02E01.nfo"), []byte(`<?xml version="1.0"?><episodedetails><title>第 1 集</title><imdbid>tt13702212</imdbid></episodedetails>`), 0o644)
+	idx2 := buildLocalLibraryIndex(tasks)
+	if hits := matchLocalLibraryIndex(idx2, "哈利·波特与魔法石", "", "哈利·波特与魔法石 (2026) 更第 1 集", ""); len(hits) != 0 {
+		t.Fatalf("episode NFO should never cause false local match, got %v", hits)
+	}
+
+	// 4. 验证豆瓣标题重合度守卫：绝不把《寻找哈利：魔法背后的匠心》错配给《哈利·波特与魔法石》
+	if isDoubanTitleReasonableMatch("哈利·波特与魔法石", "寻找哈利：魔法背后的匠心", "Finding Harry: The Craft Behind the Magic") {
+		t.Fatalf("should reject documentary '寻找哈利：魔法背后的匠心' as match for '哈利·波特与魔法石'")
+	}
+	if !isDoubanTitleReasonableMatch("哈利·波特与魔法石", "哈利·波特与魔法石", "Harry Potter and the Philosopher's Stone") {
+		t.Fatalf("should accept exact title match")
+	}
 }
 
 func TestRankAndDedupResults_PreservesTPBWhenPanSouOverflows(t *testing.T) {
