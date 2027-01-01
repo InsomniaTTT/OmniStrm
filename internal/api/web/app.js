@@ -1275,65 +1275,95 @@
     return groups;
   }
 
-  function buildDoubanEntryURL(g) {
-    if (g.douban_url) return g.douban_url;
-    if (g.douban_id) return `https://movie.douban.com/subject/${encodeURIComponent(g.douban_id)}/`;
-    const cleanName = String(g.movie_title || '').replace(/（剧版）$/g, '').trim();
-    return `https://search.douban.com/movie/subject_search?search_text=${encodeURIComponent(cleanName)}`;
+  const isMobileDevice = () => /iPhone|iPad|iPod|Android/i.test(navigator.userAgent || '');
+
+  function extractDoubanIDFromGroup(g) {
+    if (g.douban_id) return String(g.douban_id).trim();
+    const m = String(g.douban_url || '').match(/subject\/(\d+)/);
+    return m ? m[1] : '';
   }
 
-  function buildRatingsBarHTML(g) {
-    if (g.group_kind === 'collection' || g.group_kind === 'other') return '';
+  function buildDoubanEntryURL(g) {
+    const dbID = extractDoubanIDFromGroup(g);
+    const cleanName = String(g.movie_title || '').replace(/（剧版）$/g, '').trim();
+    const webURL = g.douban_url
+      || (dbID ? `https://movie.douban.com/subject/${encodeURIComponent(dbID)}/` : `https://search.douban.com/movie/subject_search?search_text=${encodeURIComponent(cleanName)}`);
+    // 移动端优先用豆瓣 App URL Scheme 直达完整原生页面，避免浏览器内打开残缺精简页
+    const appURL = dbID
+      ? `douban://douban.com/movie/${encodeURIComponent(dbID)}`
+      : `douban://douban.com/search?q=${encodeURIComponent(cleanName)}`;
+    return { webURL, appURL };
+  }
+
+  function buildIMDbEntryURL(g) {
+    if (g.imdb_url) return g.imdb_url;
+    if (g.imdb_id) return `https://www.imdb.com/title/${encodeURIComponent(g.imdb_id)}/`;
+    const q = String(g.original_title || g.movie_title || '').replace(/（剧版）$/g, '').trim();
+    return `https://www.imdb.com/find/?q=${encodeURIComponent(q)}`;
+  }
+
+  function buildRTEntryURL(g) {
+    if (g.rt_url) return g.rt_url;
+    const q = String(g.original_title || g.movie_title || '').replace(/（剧版）$/g, '').trim();
+    return `https://www.rottentomatoes.com/search?search=${encodeURIComponent(q)}`;
+  }
+
+  function buildRatingsChips(g) {
+    if (g.group_kind === 'collection' || g.group_kind === 'other') return [];
     const chips = [];
-    const dbURL = buildDoubanEntryURL(g);
+    const { webURL: dbWeb, appURL: dbApp } = buildDoubanEntryURL(g);
+    const useApp = isMobileDevice();
+    const dbHref = useApp ? dbApp : dbWeb;
+    const dbTarget = useApp ? '' : ' target="_blank" rel="noopener noreferrer"';
+    const dbFallbackAttr = useApp ? ` data-douban-web="${esc(dbWeb)}"` : '';
     const dbR = Number(g.douban_rating || 0);
     if (dbR > 0) {
       const cls = dbR >= 7.5 ? 'db-high' : (dbR >= 6.0 ? 'db-mid' : 'db-low');
       const tip = g.douban_votes ? `豆瓣 ${dbR.toFixed(1)}（${g.douban_votes.toLocaleString()} 人评价）` : `豆瓣 ${dbR.toFixed(1)}`;
-      chips.push(`<a class="r4k-rate-chip ${cls}" href="${esc(dbURL)}" target="_blank" rel="noopener noreferrer" title="${esc(tip)}" onclick="event.stopPropagation()">豆 ${dbR.toFixed(1)}</a>`);
+      chips.push(`<a class="r4k-rate-chip ${cls}" href="${esc(dbHref)}"${dbTarget}${dbFallbackAttr} title="${esc(tip)}" onclick="event.stopPropagation()">豆 ${dbR.toFixed(1)}</a>`);
     } else {
-      chips.push(`<a class="r4k-rate-chip db-none" href="${esc(dbURL)}" target="_blank" rel="noopener noreferrer" title="去豆瓣查看详情或评分" onclick="event.stopPropagation()">豆瓣 ↗</a>`);
+      chips.push(`<a class="r4k-rate-chip db-none" href="${esc(dbHref)}"${dbTarget}${dbFallbackAttr} title="点击打开豆瓣查看详情" onclick="event.stopPropagation()">豆瓣 ↗</a>`);
     }
 
     const imR = Number(g.imdb_rating || 0);
-    const imURL = g.imdb_url || (g.imdb_id ? `https://www.imdb.com/title/${encodeURIComponent(g.imdb_id)}/` : '');
-    if (imR > 0 && imURL) {
+    const imURL = buildIMDbEntryURL(g);
+    if (imR > 0) {
       const tip = g.imdb_votes ? `IMDb ${imR.toFixed(1)}（${g.imdb_votes.toLocaleString()} 人评分）` : `IMDb ${imR.toFixed(1)}`;
       chips.push(`<a class="r4k-rate-chip imdb" href="${esc(imURL)}" target="_blank" rel="noopener noreferrer" title="${esc(tip)}" onclick="event.stopPropagation()">IMDb ${imR.toFixed(1)}</a>`);
-    } else if (imURL) {
-      chips.push(`<a class="r4k-rate-chip imdb" href="${esc(imURL)}" target="_blank" rel="noopener noreferrer" title="查看 IMDb 页面" onclick="event.stopPropagation()">IMDb ↗</a>`);
+    } else {
+      chips.push(`<a class="r4k-rate-chip imdb" href="${esc(imURL)}" target="_blank" rel="noopener noreferrer" title="点击打开 IMDb 查看详情" onclick="event.stopPropagation()">IMDb ↗</a>`);
     }
 
+    const rtURL = buildRTEntryURL(g);
     if (g.rt_percent) {
       const rtCls = Number(g.rt_score || 0) >= 60 ? 'rt-fresh' : 'rt-rotten';
       const rtTip = `烂番茄新鲜度 ${g.rt_percent}${g.rt_certified ? '（新鲜认证）' : ''}`;
-      if (g.rt_url) {
-        chips.push(`<a class="r4k-rate-chip ${rtCls}" href="${esc(g.rt_url)}" target="_blank" rel="noopener noreferrer" title="${esc(rtTip)}" onclick="event.stopPropagation()">🍅 ${esc(g.rt_percent)}</a>`);
-      } else {
-        chips.push(`<span class="r4k-rate-chip ${rtCls}" title="${esc(rtTip)}">🍅 ${esc(g.rt_percent)}</span>`);
-      }
+      chips.push(`<a class="r4k-rate-chip ${rtCls}" href="${esc(rtURL)}" target="_blank" rel="noopener noreferrer" title="${esc(rtTip)}" onclick="event.stopPropagation()">🍅 ${esc(g.rt_percent)}</a>`);
+    } else {
+      chips.push(`<a class="r4k-rate-chip rt-none" href="${esc(rtURL)}" target="_blank" rel="noopener noreferrer" title="点击打开烂番茄搜索" onclick="event.stopPropagation()">🍅 ↗</a>`);
     }
-    return `<div class="r4k-ratings-bar">${chips.join('')}</div>`;
+    return chips;
+  }
+
+  function buildRatingsBarHTML(g) {
+    const chips = buildRatingsChips(g);
+    return chips.length ? `<div class="r4k-ratings-bar">${chips.join('')}</div>` : '';
   }
 
   function renderPosterWallCards(groups, openAttr) {
     return groups.map((g, idx) => {
-      const rating = g.douban_rating;
-      const rCls = rating >= 7.5 ? 'high' : (rating >= 6.0 ? 'mid' : 'low');
-      const votesTip = g.douban_votes ? `豆瓣 ${rating.toFixed(1)}（${g.douban_votes.toLocaleString()} 人评价）` : '豆瓣电影评分';
-      const dbEntryURL = buildDoubanEntryURL(g);
       const posterSrc = formatPosterProxyURL(g.poster_url);
       const posterHTML = posterSrc
         ? `<img class="r4k-poster" src="${esc(posterSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="r4k-poster-empty" style="display:none"><span>4K / HD</span><small>${esc(g.movie_title)}</small></div>`
         : `<div class="r4k-poster-empty"><span>4K / HD</span><small>${esc(g.movie_title)}</small></div>`;
-      const ratingPill = rating > 0
-        ? `<a class="r4k-rating-pill ${rCls}" href="${esc(dbEntryURL)}" target="_blank" rel="noopener noreferrer" title="${esc(votesTip)}" onclick="event.stopPropagation()">★ ${rating.toFixed(1)}</a>`
-        : (g.group_kind === 'collection'
-          ? `<span class="r4k-rating-pill high">📦 合集</span>`
-          : (g.group_kind === 'other'
-            ? `<span class="r4k-rating-pill low">其他</span>`
-            : `<a class="r4k-rating-pill none" href="${esc(dbEntryURL)}" target="_blank" rel="noopener noreferrer" title="暂无豆瓣评分，点击直达豆瓣" onclick="event.stopPropagation()">豆瓣 ↗</a>`));
-      const ratingsBarHTML = buildRatingsBarHTML(g);
+      let cornerRatingsHTML = '';
+      if (g.group_kind === 'collection') {
+        cornerRatingsHTML = `<div class="r4k-corner-ratings"><span class="r4k-rating-pill high">📦 合集</span></div>`;
+      } else if (g.group_kind === 'other') {
+        cornerRatingsHTML = `<div class="r4k-corner-ratings"><span class="r4k-rating-pill low">其他</span></div>`;
+      } else {
+        cornerRatingsHTML = `<div class="r4k-corner-ratings">${buildRatingsChips(g).join('')}</div>`;
+      }
       const hasInstant = g.has115 || g.hasQuark;
       const countText = g.resources.length > 1
         ? `${g.resources.length} 个源`
@@ -1359,7 +1389,7 @@
       return `<article class="r4k-card">
         <div class="r4k-poster-wrap" ${openAttr}="${idx}" title="点击查看并选择具体资源">
           ${posterHTML}
-          ${ratingPill}
+          ${cornerRatingsHTML}
           ${countPill}
           ${localPill}
         </div>
@@ -1368,7 +1398,6 @@
             <span class="r4k-movie-name" title="${esc(g.movie_title)}">${esc(g.movie_title)}</span>
             ${g.year ? `<span class="r4k-year">${esc(g.year)}</span>` : ''}
           </div>
-          ${ratingsBarHTML}
           <div class="r4k-spec-line">
             ${srcPills}
             ${dateBit}
