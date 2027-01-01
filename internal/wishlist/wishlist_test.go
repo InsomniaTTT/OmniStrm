@@ -81,3 +81,49 @@ func TestFindLocalMatches(t *testing.T) {
 		t.Fatalf("expected 1 local match, got %v", hits)
 	}
 }
+
+func TestSplitQueryAndYearAndBuildPanSouQueries(t *testing.T) {
+	cases := []struct {
+		in       string
+		wantBase string
+		wantYear string
+	}{
+		{"harrypotter2026", "harrypotter", "2026"},
+		{"后会有期2026", "后会有期", "2026"},
+		{"Harry Potter (2026)", "Harry Potter", "2026"},
+		{"2012", "2012", ""},
+		{"1917", "1917", ""},
+	}
+	for _, tc := range cases {
+		gotBase, gotYear := SplitQueryAndYear(tc.in)
+		if gotBase != tc.wantBase || gotYear != tc.wantYear {
+			t.Fatalf("SplitQueryAndYear(%q) = (%q, %q), want (%q, %q)", tc.in, gotBase, gotYear, tc.wantBase, tc.wantYear)
+		}
+	}
+
+	qs := buildPanSouQueries("harrypotter2026", "harrypotter", &MediaMeta{
+		Title:         "哈利·波特与魔法石",
+		OriginalTitle: "Harry Potter",
+		Year:          "2026",
+	})
+	if len(qs) < 2 || qs[0] != "哈利·波特与魔法石" {
+		t.Fatalf("unexpected PanSou queries for harrypotter2026: %v", qs)
+	}
+	foundEng := false
+	for _, s := range qs {
+		if s == "Harry Potter" {
+			foundEng = true
+		}
+	}
+	if !foundEng {
+		t.Fatalf("expected spaced English title 'Harry Potter' in %v", qs)
+	}
+
+	qs2 := buildPanSouQueries("后会有期2026", "后会有期", &MediaMeta{
+		Title: "后会友期",
+		Year:  "2026",
+	})
+	if len(qs2) < 2 || qs2[0] != "后会友期" || qs2[1] != "后会有期" {
+		t.Fatalf("unexpected PanSou queries for 后会有期2026: %v", qs2)
+	}
+}

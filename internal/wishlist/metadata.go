@@ -27,15 +27,38 @@ type MediaMeta struct {
 	IMDBID        string   `json:"imdb_id,omitempty"`
 	MediaType     string   `json:"media_type,omitempty"` // "movie" | "tv" | ""
 	PosterURL     string   `json:"poster_url,omitempty"`
+	SearchTerms   []string `json:"search_terms,omitempty"`
 	ExistingLocal []string `json:"existing_local,omitempty"`
 }
 
 var (
-	reIMDBID = regexp.MustCompile(`(?i)\b(tt\d{6,10})\b`)
-	reAlpha  = regexp.MustCompile(`[a-zA-Z0-9]+`)
+	reIMDBID       = regexp.MustCompile(`(?i)\b(tt\d{6,10})\b`)
+	reAlpha        = regexp.MustCompile(`[a-zA-Z0-9]+`)
+	reTrailingYear = regexp.MustCompile(`[\s\(\[（【\-_.·]*((?:19|20)\d{2})[\)\]）】\s]*$`)
 )
 
-// ResolveMediaMeta 通过豆瓣联想 + IMDB 公开接口（免 API Key）将中文或英文片名解析为标准中英文名、年份与 IMDB ID。
+// SplitQueryAndYear 把用户搜索词末尾紧贴或空格分隔的年份剥离出来（例如 "harrypotter2026" -> "harrypotter", "2026"；
+// "后会有期2026" -> "后会有期", "2026"）。若整条搜索词本身就是年份（如 "2012"、"1917"），则原样保留不剥离。
+func SplitQueryAndYear(raw string) (string, string) {
+	q := strings.TrimSpace(raw)
+	if q == "" {
+		return "", ""
+	}
+	m := reTrailingYear.FindStringSubmatchIndex(q)
+	if m == nil {
+		return q, ""
+	}
+	base := strings.TrimSpace(q[:m[0]])
+	year := q[m[2]:m[3]]
+	// 防止剥离后为空或只剩 1 个字符（例如《2012》《1917》）
+	if len([]rune(base)) < 2 {
+		return q, ""
+	}
+	return base, year
+}
+
+// ResolveMediaMeta 通过豆瓣联想 + IMDB 公开接口（免 API Key）将中文、错字、连写英文或带年份的片名
+// 自动纠偏并解析为标准中英文名、年份与 IMDB ID。
 func ResolveMediaMeta(ctx context.Context, hc *http.Client, rawQuery string) *MediaMeta {
 	q := strings.TrimSpace(rawQuery)
 	meta := &MediaMeta{Query: q}
@@ -47,12 +70,25 @@ func ResolveMediaMeta(ctx context.Context, hc *http.Client, rawQuery string) *Me
 		meta.IMDBID = strings.ToLower(m[1])
 	}
 
-	// 1. 豆瓣联想：中文片名 -> 英文原名 + 年份 + 类型（国内直连 ~0.2s）
-	if hasHan(q) {
-		if db := fetchDoubanSuggest(ctx, hc, q); db != nil {
-			meta.Title = db.Title
-			meta.OriginalTitle = cleanSubTitle(db.SubTitle)
-			meta.Year = db.Year
+	base, hintYear := SplitQueryAndYear(q)
+	if hintYear != "" {
+		meta.Year = hintYear
+	}
+
+	// 1. 豆瓣联想（中英文均开启！自带同音错字纠偏如 "后会有期"->"后会友期"、以及无空格英文识别如 "harrypotter"->"哈利·波特"）
+	if meta.IMDBID == "" || base != meta.IMDBID {
+		db := fetchDoubanSuggest(ctx, hc, base, hintYear)
+		if db == nil && base != q {
+			db = fetchDoubanSuggest(ctx, hc, q, hintYear)
+		}
+		if db != nil {
+			meta.Title = strings.TrimSpace(db.Title)
+			if sub := cleanSubTitle(db.SubTitle); sub != "" && sub != meta.Title {
+				meta.OriginalTitle = sub
+			}
+			if db.Year != "" {
+				meta.Year = db.Year
+			}
 			meta.PosterURL = db.Img
 			if db.Type == "tv" || db.Episode != "" {
 				meta.MediaType = "tv"
@@ -62,40 +98,48 @@ func ResolveMediaMeta(ctx context.Context, hc *http.Client, rawQuery string) *Me
 		}
 	}
 
-	// 2. IMDB 公开联想：英文原名（或用户直接输入的英文片名） -> 精确 tt 编号
+	// 2. IMDB 公开联想：用户输英文时优先拿剥离年份后的英文词查（保证 "harrypotter2026" 精确命中 tt13918446 / "Harry Potter"），
+	// 否则用豆瓣返回的英文原名查精确 tt 编号。
 	if meta.IMDBID == "" {
-		engQuery := meta.OriginalTitle
-		if engQuery == "" && !hasHan(q) {
-			engQuery = q
+		var engCandidates []string
+		if !hasHan(base) && base != "" {
+			engCandidates = append(engCandidates, base)
 		}
-		if engQuery != "" {
-			if im := fetchIMDBSuggest(ctx, hc, engQuery, meta.Year); im != nil {
-				meta.IMDBID = im.ID
-				if meta.OriginalTitle == "" {
-					meta.OriginalTitle = im.Label
-				}
-				if meta.Title == "" {
-					meta.Title = im.Label
-				}
-				if meta.Year == "" && im.Year > 0 {
-					meta.Year = fmt.Sprintf("%d", im.Year)
-				}
-				if meta.PosterURL == "" {
-					meta.PosterURL = im.Poster
-				}
-				if meta.MediaType == "" {
-					if strings.Contains(strings.ToLower(im.QID), "tv") {
-						meta.MediaType = "tv"
-					} else if strings.Contains(strings.ToLower(im.QID), "movie") {
-						meta.MediaType = "movie"
-					}
+		if meta.OriginalTitle != "" && !hasHan(meta.OriginalTitle) {
+			engCandidates = append(engCandidates, meta.OriginalTitle)
+		}
+		for _, engQuery := range engCandidates {
+			im := fetchIMDBSuggest(ctx, hc, engQuery, meta.Year)
+			if im == nil {
+				continue
+			}
+			meta.IMDBID = im.ID
+			// 当用户直接搜英文且 IMDB 给出规范带空格剧名（如 "Harry Potter"），优先用简洁原名方便外网/磁力精准检索
+			if meta.OriginalTitle == "" || (!hasHan(base) && len(im.Label) > 0 && len(im.Label) < len(meta.OriginalTitle)) {
+				meta.OriginalTitle = im.Label
+			}
+			if meta.Title == "" {
+				meta.Title = im.Label
+			}
+			if meta.Year == "" && im.Year > 0 {
+				meta.Year = fmt.Sprintf("%d", im.Year)
+			}
+			if meta.PosterURL == "" {
+				meta.PosterURL = im.Poster
+			}
+			if meta.MediaType == "" {
+				if strings.Contains(strings.ToLower(im.QID), "tv") {
+					meta.MediaType = "tv"
+				} else if strings.Contains(strings.ToLower(im.QID), "movie") {
+					meta.MediaType = "movie"
 				}
 			}
+			break
 		}
 	}
 
 	if meta.Title == "" {
-		meta.Title = q
+		meta.Title = base
 	}
 	return meta
 }
@@ -109,7 +153,7 @@ type doubanItem struct {
 	Img      string `json:"img"`
 }
 
-func fetchDoubanSuggest(ctx context.Context, hc *http.Client, q string) *doubanItem {
+func fetchDoubanSuggest(ctx context.Context, hc *http.Client, q, wantYear string) *doubanItem {
 	endpoint := "https://movie.douban.com/j/subject_suggest?q=" + url.QueryEscape(q)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -134,7 +178,15 @@ func fetchDoubanSuggest(ctx context.Context, hc *http.Client, q string) *doubanI
 	if err := json.Unmarshal(body, &items); err != nil || len(items) == 0 {
 		return nil
 	}
-	// 优先选带年份且是影视（movie/tv）的条目
+	// 若用户带了年份（如 "harrypotter2026"、"后会有期2026"），优先选同年份的影视条目
+	if wantYear != "" {
+		for i := range items {
+			if (items[i].Type == "movie" || items[i].Type == "tv") && strings.TrimSpace(items[i].Year) == wantYear {
+				return &items[i]
+			}
+		}
+	}
+	// 其次选带年份且是影视（movie/tv）的首条
 	for i := range items {
 		if items[i].Type == "movie" || items[i].Type == "tv" {
 			return &items[i]

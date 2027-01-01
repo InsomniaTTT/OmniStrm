@@ -904,6 +904,10 @@
 
     const metaEl = $('wish-meta-box');
     const titleLine = [meta?.title, meta?.original_title && meta.original_title !== meta.title ? `(${meta.original_title})` : '', meta?.year ? `[${meta.year}]` : ''].filter(Boolean).join(' ');
+    const terms = Array.isArray(meta?.search_terms) ? meta.search_terms.filter(Boolean) : [];
+    const fuzzyHTML = terms.length && (terms.length > 1 || (meta?.query && terms[0].toLowerCase() !== meta.query.trim().toLowerCase()))
+      ? `<div class="muted" style="font-size:11.5px;margin-top:3px">已智能联想检索词：${terms.map(t => `<code>${esc(t)}</code>`).join(' ')}</div>`
+      : '';
     const existHTML = meta?.existing_local?.length
       ? `<div class="wish-dup-alert">本地媒体库疑似已有：${meta.existing_local.map(x => `<code>${esc(x)}</code>`).join(' ')}</div>`
       : '';
@@ -917,6 +921,7 @@
         ${meta?.imdb_id ? `<span class="badge src-openlist">${esc(meta.imdb_id)}</span>` : ''}
         <span class="muted" style="font-size:12px;margin-left:auto">${(elapsed_ms / 1000).toFixed(1)}s · ${results.length} 条</span>
       </div>
+      ${fuzzyHTML}
       ${existHTML}
       ${warnHTML}
     `;

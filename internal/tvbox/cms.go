@@ -73,7 +73,41 @@ type cmsEnvelope struct {
 	List      []json.RawMessage `json:"list"`
 }
 
-// matchesSearchKeyword 严格校验搜索结果片名是否真正包含用户查询词，
+func stripAlphaNumHan(s string) string {
+	var b strings.Builder
+	for _, r := range strings.ToLower(strings.TrimSpace(s)) {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x4e00 {
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+// fuzzyRuneOverlap 计算查询词中有多少比例的字符出现在片名中（用于错字模糊匹配，如 "后会有期" vs "后会友期" = 3/4 = 0.75）。
+func fuzzyRuneOverlap(title, keyword string) float64 {
+	st, sk := stripAlphaNumHan(title), stripAlphaNumHan(keyword)
+	if st == "" || sk == "" {
+		return 0
+	}
+	kr := []rune(sk)
+	if len(kr) < 2 {
+		return 0
+	}
+	tSet := make(map[rune]int)
+	for _, r := range st {
+		tSet[r]++
+	}
+	hit := 0
+	for _, r := range kr {
+		if tSet[r] > 0 {
+			hit++
+			tSet[r]--
+		}
+	}
+	return float64(hit) / float64(len(kr))
+}
+
+// matchesSearchKeyword 严格校验搜索结果片名是否真正匹配用户查询词（或其纠偏后的标准片名），
 // 防止某些关闭了 wd 搜索接口的 CMS 站直接吐出首页随机短剧污染结果列表。
 func matchesSearchKeyword(title, keyword string) bool {
 	nt := strings.ToLower(strings.TrimSpace(title))
@@ -94,77 +128,153 @@ func matchesSearchKeyword(title, keyword string) bool {
 		}
 		return true
 	}
-	// 去除空白与常见标点后再比对一次
-	strip := func(s string) string {
-		var b strings.Builder
-		for _, r := range s {
-			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r >= 0x4e00 {
-				b.WriteRune(r)
-			}
-		}
-		return b.String()
-	}
-	st, sk := strip(nt), strip(nk)
+	st, sk := stripAlphaNumHan(nt), stripAlphaNumHan(nk)
 	return sk != "" && strings.Contains(st, sk)
 }
 
-// SearchAllSites 并发搜索全部已启用的 TVBox JSON 采集源并汇总返回（带严格相关性过滤与排序）。
+func matchesAnyKeyword(title string, keywords []string, allowFuzzy bool) bool {
+	for _, k := range keywords {
+		if matchesSearchKeyword(title, k) {
+			return true
+		}
+	}
+	if allowFuzzy {
+		for _, k := range keywords {
+			if len([]rune(stripAlphaNumHan(k))) >= 3 && fuzzyRuneOverlap(title, k) >= 0.65 {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// SearchAllSites 并发搜索全部已启用的 TVBox JSON 采集源并汇总返回（支持自动剥离年份、豆瓣同音错字纠偏与前导字模糊兜底）。
 func SearchAllSites(ctx context.Context, hc *http.Client, sites []config.TVBoxSite, keyword string) ([]VodItem, []string) {
 	kw := strings.TrimSpace(keyword)
 	if kw == "" {
 		return nil, nil
 	}
-	var (
-		mu       sync.Mutex
-		all      []VodItem
-		warnings []string
-		wg       sync.WaitGroup
-	)
-	for _, s := range sites {
-		if !s.Enabled || strings.TrimSpace(s.API) == "" {
-			continue
-		}
-		site := s
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			sCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-			defer cancel()
-			items, err := SearchSite(sCtx, hc, site, kw)
-			mu.Lock()
-			if err != nil {
-				warnings = append(warnings, fmt.Sprintf("%s: %v", site.Name, err))
-			} else {
-				for _, it := range items {
-					if matchesSearchKeyword(it.Title, kw) {
-						all = append(all, it)
-					}
-				}
-			}
-			mu.Unlock()
-		}()
-	}
-	wg.Wait()
 
-	lkw := strings.ToLower(kw)
+	base, hintYear := wishlist.SplitQueryAndYear(kw)
+	if base == "" {
+		base = kw
+	}
+
+	// 快速查一次豆瓣联想（上限 2.5s）：自动把同音错字（如 "后会有期2026" -> "后会友期"）或英文名纠偏为标准中文名
+	var searchTerms []string
+	seenTerm := map[string]bool{}
+	addTerm := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" {
+			return
+		}
+		lk := strings.ToLower(s)
+		if seenTerm[lk] {
+			return
+		}
+		seenTerm[lk] = true
+		searchTerms = append(searchTerms, s)
+	}
+
+	correctedTitle := ""
+	mCtx, mCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+	meta := wishlist.ResolveMediaMeta(mCtx, hc, kw)
+	mCancel()
+	if meta != nil && strings.TrimSpace(meta.Title) != "" {
+		cand := strings.TrimSpace(meta.Title)
+		if !strings.EqualFold(cand, base) {
+			correctedTitle = cand
+			addTerm(cand)
+		}
+	}
+	addTerm(base)
+
+	runPass := func(terms []string, allowFuzzy bool) ([]VodItem, []string) {
+		var (
+			mu       sync.Mutex
+			all      []VodItem
+			warnings []string
+			seenVod  = map[string]bool{}
+			wg       sync.WaitGroup
+		)
+		for _, s := range sites {
+			if !s.Enabled || strings.TrimSpace(s.API) == "" {
+				continue
+			}
+			for _, term := range terms {
+				site := s
+				t := term
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+					defer cancel()
+					items, err := SearchSite(sCtx, hc, site, t)
+					mu.Lock()
+					if err != nil {
+						warnings = append(warnings, fmt.Sprintf("%s: %v", site.Name, err))
+					} else {
+						for _, it := range items {
+							if !matchesAnyKeyword(it.Title, searchTerms, allowFuzzy) {
+								continue
+							}
+							uid := it.SiteKey + ":" + it.VodID
+							if seenVod[uid] {
+								continue
+							}
+							seenVod[uid] = true
+							all = append(all, it)
+						}
+					}
+					mu.Unlock()
+				}()
+			}
+		}
+		wg.Wait()
+		return all, warnings
+	}
+
+	all, warnings := runPass(searchTerms, false)
+
+	// 若精确词与纠偏词均未命中（或用户输入带年份/错字且仅搜到无关老片），用前 2 个字做一次模糊兜底
+	if len(all) == 0 {
+		rs := []rune(stripAlphaNumHan(base))
+		if len(rs) >= 3 {
+			prefix := string(rs[:2])
+			fbItems, _ := runPass([]string{prefix}, true)
+			all = append(all, fbItems...)
+		}
+	}
+
+	lBase := strings.ToLower(base)
+	lCorr := strings.ToLower(correctedTitle)
 	sort.SliceStable(all, func(i, j int) bool {
 		ti, tj := strings.ToLower(all[i].Title), strings.ToLower(all[j].Title)
-		// 1. 精确片名优先
-		iExact, jExact := ti == lkw, tj == lkw
+		// 1. 纠偏标准片名 / 精确片名优先
+		iExact := (lCorr != "" && ti == lCorr) || ti == lBase
+		jExact := (lCorr != "" && tj == lCorr) || tj == lBase
 		if iExact != jExact {
 			return iExact
 		}
-		// 2. 前缀匹配优先（如 "哈哈哈哈哈第六季" 远优于 "穿成豪门亲妈我哈哈哈哈哈哈"）
-		iPre, jPre := strings.HasPrefix(ti, lkw), strings.HasPrefix(tj, lkw)
+		// 2. 若用户显式带了年份（如 "后会有期2026"），同年份结果优先
+		if hintYear != "" {
+			iY, jY := strings.TrimSpace(all[i].Year) == hintYear, strings.TrimSpace(all[j].Year) == hintYear
+			if iY != jY {
+				return iY
+			}
+		}
+		// 3. 前缀匹配优先
+		iPre := (lCorr != "" && strings.HasPrefix(ti, lCorr)) || strings.HasPrefix(ti, lBase)
+		jPre := (lCorr != "" && strings.HasPrefix(tj, lCorr)) || strings.HasPrefix(tj, lBase)
 		if iPre != jPre {
 			return iPre
 		}
-		// 3. 优先无加密主力源（魔都资源）
+		// 4. 优先无加密主力源（魔都资源）
 		iMd, jMd := all[i].SiteKey == "mdzy", all[j].SiteKey == "mdzy"
 		if iMd != jMd {
 			return iMd
 		}
-		// 4. 年份越新越靠前，同年份集数多者靠前
+		// 5. 年份越新越靠前，同年份集数多者靠前
 		if all[i].Year != all[j].Year {
 			return all[i].Year > all[j].Year
 		}

@@ -100,16 +100,23 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 	meta := ResolveMediaMeta(ctx, hc, q)
 	meta.ExistingLocal = FindLocalMatches(opts.Tasks, meta)
 
-	// 构造适合欧美源（TPB）的纯英文检索词：绝不把含汉字的片名或纯年份发给 apibay.org（否则 TPB 会剥离汉字只搜 "2025"，吐出满屏无关好莱坞电影）
-	engQuery := ""
+	baseQ, _ := SplitQueryAndYear(q)
+
+	// 构造适合欧美源（TPB）的纯英文检索词：绝不把含汉字的片名或纯年份发给 apibay.org
+	engBase := ""
 	if cand := strings.TrimSpace(meta.OriginalTitle); cand != "" && !hasHan(cand) && hasLatinLetters(cand) {
-		engQuery = cand
-	} else if !hasHan(q) && hasLatinLetters(q) {
-		engQuery = q
+		engBase = cand
+	} else if !hasHan(baseQ) && hasLatinLetters(baseQ) {
+		engBase = baseQ
 	}
+	engQuery := engBase
 	if engQuery != "" && meta.Year != "" && !strings.Contains(engQuery, meta.Year) {
 		engQuery = strings.TrimSpace(engQuery + " " + meta.Year)
 	}
+
+	// 构造 PanSou 模糊纠偏检索词列表（最多 3 个不重复高信号词：标准中文名 / 规范英文名 / 剥离年份后的原词）
+	panSouQueries := buildPanSouQueries(q, baseQ, meta)
+	meta.SearchTerms = panSouQueries
 
 	var (
 		mu       sync.Mutex
@@ -126,30 +133,53 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 		mu.Unlock()
 	}
 
-	// 1. PanSou（中文磁力 + 115 分享秒存聚合）
-	if psURL := strings.TrimRight(strings.TrimSpace(opts.PanSouURL), "/"); psURL != "" {
+	// 1. PanSou（中文磁力 + 115 分享秒存 + 夸克 4K 聚合；并发检索纠偏后的标准中英文片名）
+	if psURL := strings.TrimRight(strings.TrimSpace(opts.PanSouURL), "/"); psURL != "" && len(panSouQueries) > 0 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var psWG sync.WaitGroup
+			var psMu sync.Mutex
+			var gotAny bool
+			var firstErr error
+			for _, pq := range panSouQueries {
+				pq := pq
+				psWG.Add(1)
+				go func() {
+					defer psWG.Done()
+					pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+					defer cancel()
+					items, err := searchPanSou(pCtx, hc, psURL, pq)
+					psMu.Lock()
+					if err != nil {
+						if firstErr == nil {
+							firstErr = err
+						}
+					} else if len(items) > 0 {
+						gotAny = true
+					}
+					psMu.Unlock()
+					if len(items) > 0 {
+						addResults(items, "")
+					}
+				}()
+			}
+			psWG.Wait()
+			if !gotAny && firstErr != nil {
+				addResults(nil, "PanSou: "+firstErr.Error())
+			}
+		}()
+	}
+
+	// 2. The Pirate Bay (apibay.org IPv4 + HTTP/1.1) —— 欧美电影 & 剧集主力
+	if cat != "anime" && (meta.IMDBID != "" || engQuery != "") {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			defer cancel()
-			items, err := searchPanSou(pCtx, hc, psURL, q)
-			if err != nil {
-				addResults(nil, "PanSou: "+err.Error())
-				return
-			}
-			addResults(items, "")
-		}()
-	}
-
-	// 2. The Pirate Bay (apibay.org IPv4) —— 欧美电影 & 剧集主力
-	if cat != "anime" && (meta.IMDBID != "" || engQuery != "") {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-			defer cancel()
-			items, err := searchPirateBay(pCtx, hc, engQuery, meta.IMDBID, cat)
+			tpbHC := newHTTP1IPv4Client(12 * time.Second)
+			items, err := searchPirateBay(pCtx, tpbHC, engQuery, engBase, meta.IMDBID, cat)
 			if err != nil {
 				addResults(nil, "海盗湾: "+err.Error())
 				return
@@ -174,14 +204,18 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 		}()
 	}
 
-	// 4. 蜜柑计划国内镜像 RSS —— 中文动漫 / 日漫剧场版
-	if cat == "anime" || (cat == "all" && hasHan(q)) {
+	// 4. 蜜柑计划国内镜像 RSS —— 中文动漫 / 日漫剧场版（优先使用纠偏后的中文片名）
+	mikanQ := baseQ
+	if hasHan(meta.Title) {
+		mikanQ = meta.Title
+	}
+	if cat == "anime" || (cat == "all" && hasHan(mikanQ)) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			pCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 			defer cancel()
-			items, err := searchMikanime(pCtx, hc, q)
+			items, err := searchMikanime(pCtx, hc, mikanQ)
 			if err != nil {
 				// 蜜柑作为补充源，常规电影查不到不刷屏告警
 				if cat == "anime" {
@@ -200,7 +234,7 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 			defer wg.Done()
 			pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 			defer cancel()
-			searchKey := q
+			searchKey := meta.Title
 			if engQuery != "" && !hasHan(q) {
 				searchKey = engQuery
 			}
@@ -356,7 +390,62 @@ func formatPanSouSource(raw, kind string) (label, group string) {
 	return "PanSou·" + clean, "cn_magnet"
 }
 
-func searchPirateBay(ctx context.Context, hc *http.Client, engQuery, imdbID, cat string) ([]SearchResult, error) {
+// buildPanSouQueries 基于原始输入与豆瓣/IMDB 纠偏元数据，生成最多 3 个高命中率且去重的 PanSou 检索词。
+// 例如："后会有期2026" -> ["后会友期", "后会有期"]；
+//       "harrypotter2026" -> ["哈利·波特与魔法石", "哈利波特", "Harry Potter"]。
+func buildPanSouQueries(rawQ, baseQ string, meta *MediaMeta) []string {
+	var out []string
+	seen := map[string]bool{}
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || len([]rune(s)) < 2 {
+			return
+		}
+		k := strings.ToLower(s)
+		if seen[k] {
+			return
+		}
+		seen[k] = true
+		out = append(out, s)
+	}
+
+	if meta != nil {
+		// 1. 纠偏后的标准片名优先（如 "后会友期"、"哈利·波特与魔法石"）
+		if meta.Title != "" {
+			add(meta.Title)
+			// 对含 "·" / 副标题的中文译名补一个简洁主名（如 "哈利·波特与魔法石" -> "哈利波特"）
+			if hasHan(meta.Title) {
+				shortCN := strings.ReplaceAll(meta.Title, "·", "")
+				if idx := strings.IndexAny(shortCN, "：:与"); idx >= 9 { // >= 3 个汉字
+					shortCN = strings.TrimSpace(shortCN[:idx])
+				}
+				if shortCN != "" && shortCN != meta.Title {
+					add(shortCN)
+				}
+			}
+		}
+		// 2. 规范带空格的英文原名（如 "Harry Potter"）
+		if meta.OriginalTitle != "" && !hasHan(meta.OriginalTitle) && hasLatinLetters(meta.OriginalTitle) {
+			add(meta.OriginalTitle)
+		}
+	}
+
+	// 3. 剥离年份后的原始输入（避免原词与纠偏词不同时漏掉精确匹配，但不把已纠正的无空格英文如 harrypotter 塞进前 3）
+	if baseQ != "" {
+		if hasHan(baseQ) || strings.Contains(baseQ, " ") || len(out) == 0 {
+			add(baseQ)
+		}
+	}
+	if len(out) == 0 && rawQ != "" {
+		add(rawQ)
+	}
+	if len(out) > 3 {
+		out = out[:3]
+	}
+	return out
+}
+
+func searchPirateBay(ctx context.Context, hc *http.Client, engQuery, engBase, imdbID, cat string) ([]SearchResult, error) {
 	catCode := "200"
 	switch cat {
 	case "movie":
@@ -372,7 +461,7 @@ func searchPirateBay(ctx context.Context, hc *http.Client, engQuery, imdbID, cat
 	if err != nil {
 		return nil, err
 	}
-	// 若用指定分类或 IMDB 未命中，仅在拥有合法英文片名（非汉字、非纯年份）时回退到 cat=200 + 英文片名
+	// 若用指定分类或 IMDB 未命中，回退到 cat=200 + 规范英文片名（带年份）
 	if len(items) == 0 && (catCode != "200" || (imdbID != "" && engQuery != "")) {
 		fallbackQ := ""
 		if engQuery != "" && !hasHan(engQuery) && hasLatinLetters(engQuery) {
@@ -384,6 +473,12 @@ func searchPirateBay(ctx context.Context, hc *http.Client, engQuery, imdbID, cat
 			if retry, rErr := fetchPirateBayOnce(ctx, hc, fallbackQ, "200"); rErr == nil {
 				items = retry
 			}
+		}
+	}
+	// 若带年份（如 "Harry Potter 2026"）仍 0 结果，再去掉年份兜底搜纯片名（如 "Harry Potter"）
+	if len(items) == 0 && engBase != "" && engBase != engQuery && !hasHan(engBase) && hasLatinLetters(engBase) {
+		if retry, rErr := fetchPirateBayOnce(ctx, hc, engBase, "200"); rErr == nil {
+			items = retry
 		}
 	}
 	return items, nil
