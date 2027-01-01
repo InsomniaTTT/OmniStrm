@@ -19,7 +19,7 @@ import (
 )
 
 // Version 是应用版本号，发布时随 git tag 同步更新。
-const Version = "5.4.0"
+const Version = "5.5.0"
 
 func main() {
 	cfgPath := flag.String("config", "config.yaml", "配置文件路径")

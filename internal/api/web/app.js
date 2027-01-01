@@ -936,46 +936,20 @@
     });
 
     const visible = wishSourceFilter === 'all' ? results : results.filter(r => r.source_group === wishSourceFilter);
-    $('wish-result-summary').textContent = `显示 ${visible.length} 条结果（已过滤枪版，优先画质与秒存）`;
     $('wish-results-wrap').classList.remove('hidden');
 
     const box = $('wish-results-list');
     if (!visible.length) {
-      box.innerHTML = '<div class="logs-empty">该分类下暂无结果，可切换「全部」或通过「直贴链接」提交。</div>';
+      wishSearchGroups = [];
+      $('wish-result-summary').textContent = '当前分类下暂无结果';
+      box.innerHTML = '<div class="logs-empty" style="grid-column:1/-1">该分类下暂无结果，可切换「全部」或通过「直贴链接」提交。</div>';
       return;
     }
 
-    box.innerHTML = visible.map(r => {
-      const is115 = r.kind === '115';
-      const isQuark = r.kind === 'quark';
-      const isInstant = is115 || isQuark;
-      const actionLabel = isQuark ? '秒存夸克' : (is115 ? '秒存 115' : '离线 115');
-      const specBits = [];
-      if (r.quality) specBits.push(r.quality);
-      if (r.size_text) specBits.push(r.size_text);
-      if (r.seeders > 0) specBits.push(`做种 ${r.seeders}`);
-      for (const tg of (r.tags || [])) {
-        if (tg === '115 0秒秒存' || tg === '夸克 302秒存') continue;
-        specBits.push(tg);
-        if (specBits.length >= 5) break;
-      }
-      if (r.publish_time) specBits.push(r.publish_time.slice(5));
-      const mediaHint = meta?.media_type || $('wish-cat')?.value || 'all';
-      return `<div class="wish-res-item ${isInstant ? 'is-115' : ''}">
-        <div class="wish-res-main">
-          <div class="wish-res-title">${esc(r.title)}</div>
-          <div class="r4k-spec-line">
-            <span class="r4k-src-tag ${isQuark ? 'tpb' : (is115 ? 'pan115' : 'cn_magnet')}">${esc(r.source)}</span>
-            ${specBits.length ? `<span>${esc(specBits.join(' · '))}</span>` : ''}
-          </div>
-        </div>
-        <div class="wish-res-actions">
-          ${buildItemTargetSelectHTML(r.kind, mediaHint)}
-          <button type="button" class="btn ${isInstant ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
-          <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制链接">复制</button>
-        </div>
-      </div>`;
-    }).join('');
+    const groups = groupMovieResources(visible);
+    wishSearchGroups = groups;
+    $('wish-result-summary').textContent = `共 ${groups.length} 部影视（${visible.length} 个资源，已合并同名条目，点击海报或按钮选择具体版本入库）`;
+    box.innerHTML = renderPosterWallCards(groups, 'data-wish-open');
   }
 
   function renderWishHistory() {
@@ -1071,7 +1045,18 @@
   }
 
   let recent4kGroups = [];
+  let wishSearchGroups = [];
   let activeR4KGroup = null;
+
+  const SHORT_SRC_LABEL = {
+    pan115: '115秒存',
+    quark: '夸克4K',
+    cn_magnet: '中文磁力',
+    tpb: '海盗湾',
+    eztv: 'EZTV',
+    mikan: '蜜柑',
+    torznab: 'Torznab',
+  };
 
   function normTitleStr(s, year) {
     const rawName = String(s || '').toLowerCase()
@@ -1083,7 +1068,7 @@
     return /[\u4e00-\u9fff]/.test(String(s || ''));
   }
 
-  function groupRecent4KMovies(items) {
+  function groupMovieResources(items) {
     const groups = [];
     const byDouban = new Map();
     const byImdb = new Map();
@@ -1117,6 +1102,8 @@
           source_groups: [],
           tags: [],
           has115: false,
+          hasQuark: false,
+          hasNonQuark: false,
           max_publish_unix: 0,
           latest_publish_time: '',
           max_seeders: 0,
@@ -1146,6 +1133,8 @@
         g.douban_url = it.douban_url;
       }
       if (it.kind === '115') g.has115 = true;
+      if (it.kind === 'quark') g.hasQuark = true;
+      else g.hasNonQuark = true;
       if (it.source_group && !g.source_groups.includes(it.source_group)) {
         g.source_groups.push(it.source_group);
       }
@@ -1153,12 +1142,14 @@
         if (!g.existing_local.includes(loc)) g.existing_local.push(loc);
       }
       for (const tg of (it.tags || [])) {
-        if (tg === '115 0秒秒存' || tg === 'VIP认证') continue;
+        if (tg === '115 0秒秒存' || tg === '夸克 302秒存' || tg === 'VIP认证') continue;
         if (!g.tags.includes(tg)) g.tags.push(tg);
       }
       if ((it.publish_unix || 0) > g.max_publish_unix) {
         g.max_publish_unix = it.publish_unix || 0;
         if (it.publish_time) g.latest_publish_time = it.publish_time;
+      } else if (!g.latest_publish_time && it.publish_time) {
+        g.latest_publish_time = it.publish_time;
       }
       if ((it.seeders || 0) > g.max_seeders) g.max_seeders = it.seeders || 0;
       if ((it.score || 0) > g.max_score) g.max_score = it.score || 0;
@@ -1166,15 +1157,75 @@
 
     for (const g of groups) {
       g.resources.sort((a, b) => {
-        const a115 = a.kind === '115' ? 1 : 0;
-        const b115 = b.kind === '115' ? 1 : 0;
-        if (b115 !== a115) return b115 - a115;
+        const aInst = (a.kind === '115' || a.kind === 'quark') ? 1 : 0;
+        const bInst = (b.kind === '115' || b.kind === 'quark') ? 1 : 0;
+        if (bInst !== aInst) return bInst - aInst;
         if ((b.score || 0) !== (a.score || 0)) return (b.score || 0) - (a.score || 0);
         if ((b.seeders || 0) !== (a.seeders || 0)) return (b.seeders || 0) - (a.seeders || 0);
         return (b.publish_unix || 0) - (a.publish_unix || 0);
       });
     }
     return groups;
+  }
+
+  function renderPosterWallCards(groups, openAttr) {
+    return groups.map((g, idx) => {
+      const rating = g.douban_rating;
+      const rCls = rating >= 7.5 ? 'high' : (rating >= 6.0 ? 'mid' : 'low');
+      const votesTip = g.douban_votes ? `豆瓣 ${rating.toFixed(1)}（${g.douban_votes.toLocaleString()} 人评价）` : '豆瓣评分';
+      const posterSrc = formatPosterProxyURL(g.poster_url);
+      const posterHTML = posterSrc
+        ? `<img class="r4k-poster" src="${esc(posterSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="r4k-poster-empty" style="display:none"><span>4K / HD</span><small>${esc(g.movie_title)}</small></div>`
+        : `<div class="r4k-poster-empty"><span>4K / HD</span><small>${esc(g.movie_title)}</small></div>`;
+      const ratingPill = rating > 0
+        ? (g.douban_url
+          ? `<a class="r4k-rating-pill ${rCls}" href="${esc(g.douban_url)}" target="_blank" rel="noopener noreferrer" title="${esc(votesTip)}" onclick="event.stopPropagation()">★ ${rating.toFixed(1)}</a>`
+          : `<span class="r4k-rating-pill ${rCls}" title="${esc(votesTip)}">★ ${rating.toFixed(1)}</span>`)
+        : '';
+      const hasInstant = g.has115 || g.hasQuark;
+      const countText = g.resources.length > 1
+        ? `${g.resources.length} 个源`
+        : (g.has115 ? '115 秒存' : (g.hasQuark ? '夸克 4K' : (SHORT_SRC_LABEL[g.source_groups[0]] || '资源')));
+      const countPill = `<span class="r4k-count-pill ${hasInstant ? 'has115' : ''}">${esc(countText)}</span>`;
+      const localPill = g.existing_local.length
+        ? `<span class="r4k-local-pill" title="本地疑似已有：${esc(g.existing_local.join('；'))}">已有</span>`
+        : '';
+
+      const srcPills = g.source_groups.slice(0, 3).map(sg =>
+        `<span class="r4k-src-tag ${esc(sg)}">${esc(SHORT_SRC_LABEL[sg] || sg)}</span>`
+      ).join('');
+      const dateBit = g.latest_publish_time ? `<span>${esc(g.latest_publish_time.slice(5))}</span>` : '';
+      let btnLabel;
+      if (g.resources.length > 1) {
+        btnLabel = g.hasQuark && !g.hasNonQuark
+          ? `秒存夸克 (${g.resources.length})`
+          : (hasInstant ? `秒存 / 离线 (${g.resources.length})` : `离线 115 (${g.resources.length})`);
+      } else {
+        btnLabel = g.hasQuark ? '秒存夸克' : (g.has115 ? '秒存 115' : '离线 115');
+      }
+
+      return `<article class="r4k-card">
+        <div class="r4k-poster-wrap" ${openAttr}="${idx}" title="点击查看并选择具体资源">
+          ${posterHTML}
+          ${ratingPill}
+          ${countPill}
+          ${localPill}
+        </div>
+        <div class="r4k-body">
+          <div class="r4k-title-row">
+            <span class="r4k-movie-name" title="${esc(g.movie_title)}">${esc(g.movie_title)}</span>
+            ${g.year ? `<span class="r4k-year">${esc(g.year)}</span>` : ''}
+          </div>
+          <div class="r4k-spec-line">
+            ${srcPills}
+            ${dateBit}
+          </div>
+          <div class="r4k-card-actions">
+            <button type="button" class="btn ${hasInstant ? 'primary' : 'ghost'} sm r4k-pick-btn" ${openAttr}="${idx}">${esc(btnLabel)}</button>
+          </div>
+        </div>
+      </article>`;
+    }).join('');
   }
 
   function formatPosterProxyURL(rawPoster) {
@@ -1250,7 +1301,7 @@
       return true;
     });
 
-    const groups = groupRecent4KMovies(filtered);
+    const groups = groupMovieResources(filtered);
     groups.sort((a, b) => {
       if (sortBy === 'rating') {
         if (b.douban_rating !== a.douban_rating) return b.douban_rating - a.douban_rating;
@@ -1302,62 +1353,10 @@
       return;
     }
 
-    const shortSrcLabel = { pan115: '115秒存', cn_magnet: '中文磁力', tpb: '海盗湾' };
-    box.innerHTML = groups.map((g, idx) => {
-      const rating = g.douban_rating;
-      const rCls = rating >= 7.5 ? 'high' : (rating >= 6.0 ? 'mid' : 'low');
-      const votesTip = g.douban_votes ? `豆瓣 ${rating.toFixed(1)}（${g.douban_votes.toLocaleString()} 人评价）` : '豆瓣电影评分';
-      const posterSrc = formatPosterProxyURL(g.poster_url);
-      const posterHTML = posterSrc
-        ? `<img class="r4k-poster" src="${esc(posterSrc)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display='flex'"><div class="r4k-poster-empty" style="display:none"><span>4K UHD</span><small>${esc(g.movie_title)}</small></div>`
-        : `<div class="r4k-poster-empty"><span>4K UHD</span><small>${esc(g.movie_title)}</small></div>`;
-      const ratingPill = rating > 0
-        ? (g.douban_url
-          ? `<a class="r4k-rating-pill ${rCls}" href="${esc(g.douban_url)}" target="_blank" rel="noopener noreferrer" title="${esc(votesTip)}" onclick="event.stopPropagation()">★ ${rating.toFixed(1)}</a>`
-          : `<span class="r4k-rating-pill ${rCls}" title="${esc(votesTip)}">★ ${rating.toFixed(1)}</span>`)
-        : '';
-      const countText = g.resources.length > 1
-        ? `${g.resources.length} 个源`
-        : (g.has115 ? '115 秒存' : (shortSrcLabel[g.source_groups[0]] || '4K'));
-      const countPill = `<span class="r4k-count-pill ${g.has115 ? 'has115' : ''}">${esc(countText)}</span>`;
-      const localPill = g.existing_local.length
-        ? `<span class="r4k-local-pill" title="本地疑似已有：${esc(g.existing_local.join('；'))}">已有</span>`
-        : '';
-
-      const srcPills = g.source_groups.slice(0, 3).map(sg =>
-        `<span class="r4k-src-tag ${esc(sg)}">${esc(shortSrcLabel[sg] || sg)}</span>`
-      ).join('');
-      const dateBit = g.latest_publish_time ? `<span>${esc(g.latest_publish_time.slice(5))}</span>` : '';
-      const btnLabel = g.resources.length > 1
-        ? `${g.has115 ? '秒存 / 离线 115' : '离线 115'} (${g.resources.length})`
-        : (g.has115 ? '秒存 115' : '离线 115');
-
-      return `<article class="r4k-card">
-        <div class="r4k-poster-wrap" data-r4k-open="${idx}" title="点击查看并选择具体资源">
-          ${posterHTML}
-          ${ratingPill}
-          ${countPill}
-          ${localPill}
-        </div>
-        <div class="r4k-body">
-          <div class="r4k-title-row">
-            <span class="r4k-movie-name" title="${esc(g.movie_title)}">${esc(g.movie_title)}</span>
-            ${g.year ? `<span class="r4k-year">${esc(g.year)}</span>` : ''}
-          </div>
-          <div class="r4k-spec-line">
-            ${srcPills}
-            ${dateBit}
-          </div>
-          <div class="r4k-card-actions">
-            <button type="button" class="btn ${g.has115 ? 'primary' : 'ghost'} sm r4k-pick-btn" data-r4k-open="${idx}">${esc(btnLabel)}</button>
-          </div>
-        </div>
-      </article>`;
-    }).join('');
+    box.innerHTML = renderPosterWallCards(groups, 'data-r4k-open');
   }
 
-  function openR4KPickModal(groupIdx) {
-    const g = recent4kGroups[groupIdx];
+  function openMoviePickModal(g, mediaHint = 'movie') {
     if (!g) return;
     activeR4KGroup = g;
 
@@ -1368,29 +1367,50 @@
       : '4K';
 
     $('r4k-pick-title').textContent = g.year ? `${g.movie_title} (${g.year})` : g.movie_title;
-    const subBits = [`共 ${g.resources.length} 个 4K 资源可选`];
+    const subBits = [`共 ${g.resources.length} 个资源可选`];
     if (g.douban_rating > 0) subBits.push(`豆瓣 ${g.douban_rating.toFixed(1)}`);
     if (g.existing_local.length) subBits.push(`本地疑似已有：${g.existing_local[0]}`);
     $('r4k-pick-sub').textContent = subBits.join(' · ');
 
-    // 填充 115 存放目录（默认电影 Movie）
-    const sel = $('r4k-pick-target');
+    // 115 存放目录（有 115/磁力资源时显示）
+    const wrap115 = $('r4k-pick-115-wrap');
+    const sel115 = $('r4k-pick-target');
     const targets115 = wishTargets.map((t, idx) => ({ t, idx })).filter(x => x.t.cloud !== 'quark');
+    if (wrap115) wrap115.classList.toggle('hidden', !g.hasNonQuark);
     if (targets115.length) {
-      const defIdx = pickDefaultTargetIdx('115', 'movie');
-      sel.innerHTML = targets115.map(({ t, idx }) =>
+      const defIdx = pickDefaultTargetIdx('115', mediaHint);
+      sel115.innerHTML = targets115.map(({ t, idx }) =>
         `<option value="${idx}" ${idx === defIdx ? 'selected' : ''}>${esc(t.label)}</option>`
       ).join('');
     } else {
-      sel.innerHTML = '<option value="">请先在系统设置中配置 115 目录</option>';
+      sel115.innerHTML = '<option value="">请先在系统设置中配置 115 目录</option>';
     }
 
-    const shortSrcLabel = { pan115: '115 秒存', cn_magnet: '中文磁力', tpb: '海盗湾' };
+    // 夸克存放目录（有夸克 4K 秒存资源时显示）
+    const wrapQuark = $('r4k-pick-quark-wrap');
+    const selQuark = $('r4k-pick-quark-target');
+    const targetsQuark = wishTargets.map((t, idx) => ({ t, idx })).filter(x => x.t.cloud === 'quark');
+    if (wrapQuark) wrapQuark.classList.toggle('hidden', !g.hasQuark);
+    if (selQuark) {
+      if (targetsQuark.length) {
+        const defQ = pickDefaultTargetIdx('quark', mediaHint);
+        selQuark.innerHTML = targetsQuark.map(({ t, idx }) =>
+          `<option value="${idx}" ${idx === defQ ? 'selected' : ''}>${esc(t.label)}</option>`
+        ).join('');
+      } else {
+        selQuark.innerHTML = '<option value="">请先在系统设置中配置夸克目录</option>';
+      }
+    }
+
     $('r4k-pick-list').innerHTML = g.resources.map((it, rIdx) => {
       const is115 = it.kind === '115';
+      const isQuark = it.kind === 'quark';
+      const isInstant = is115 || isQuark;
+      const actionLabel = isQuark ? '秒存夸克' : (is115 ? '秒存 115' : '离线 115');
       const metaBits = [];
+      if (it.quality) metaBits.push(it.quality);
       for (const tg of (it.tags || [])) {
-        if (tg === '115 0秒秒存' || tg === 'VIP认证') continue;
+        if (tg === '115 0秒秒存' || tg === '夸克 302秒存' || tg === 'VIP认证') continue;
         metaBits.push(tg);
       }
       if (it.size_text) metaBits.push(it.size_text);
@@ -1399,19 +1419,23 @@
       return `<div class="r4k-res-row">
         <div class="r4k-res-main">
           <div class="r4k-spec-line">
-            <span class="r4k-src-tag ${esc(it.source_group)}">${esc(shortSrcLabel[it.source_group] || it.source)}</span>
+            <span class="r4k-src-tag ${esc(it.source_group)}">${esc(SHORT_SRC_LABEL[it.source_group] || it.source)}</span>
             ${metaBits.length ? `<span>${esc(metaBits.join(' · '))}</span>` : ''}
           </div>
           <div class="r4k-raw-title">${esc(it.title)}</div>
         </div>
         <div class="r4k-res-actions">
-          <button type="button" class="btn ${is115 ? 'primary' : 'ghost'} sm" data-r4k-submit-idx="${rIdx}">${is115 ? '秒存 115' : '离线 115'}</button>
+          <button type="button" class="btn ${isInstant ? 'primary' : 'ghost'} sm" data-r4k-submit-idx="${rIdx}">${actionLabel}</button>
           <button type="button" class="btn ghost sm" data-r4k-copy-idx="${rIdx}">复制</button>
         </div>
       </div>`;
     }).join('');
 
     $('r4k-pick-mask').classList.add('show');
+  }
+
+  function openR4KPickModal(groupIdx) {
+    openMoviePickModal(recent4kGroups[groupIdx], 'movie');
   }
 
   // --- reality TV (TVBox 追剧) ---
@@ -2125,64 +2149,13 @@
     renderWishSearchResults();
   };
 
-  $('wish-results-list').onclick = async e => {
-    const btn = e.target.closest('button');
-    if (!btn || !wishSearchData) return;
-    const { wishPick, wishCopy } = btn.dataset;
-    const item = (wishSearchData.results || []).find(r => r.id === (wishPick || wishCopy));
-    if (!item) return;
-
-    if (wishCopy) {
-      try {
-        await navigator.clipboard.writeText(item.url);
-        toast('已复制资源链接');
-      } catch {
-        toast('复制失败，请手动复制', true);
-      }
-      return;
-    }
-    if (wishPick) {
-      const selEl = btn.closest('.wish-res-item')?.querySelector('.item-target-select');
-      let target = selEl ? wishTargets[parseInt(selEl.value, 10)] : null;
-      if (item.kind === 'quark' && (!target || target.cloud !== 'quark')) {
-        const qTarget = wishTargets.find(t => t.cloud === 'quark');
-        if (qTarget) target = qTarget;
-      } else if (item.kind !== 'quark' && (!target || target.cloud === 'quark')) {
-        const c115Target = wishTargets.find(t => t.cloud !== 'quark');
-        if (c115Target) target = c115Target;
-      }
-      if (!target) {
-        toast('请先选择存放位置', true);
-        return;
-      }
-      btn.disabled = true;
-      const oldText = btn.textContent;
-      btn.textContent = (item.kind === '115' || item.kind === 'quark') ? '正在秒存…' : '提交中…';
-      try {
-        await api('/api/wish/submit', {
-          method: 'POST',
-          body: JSON.stringify({
-            title: item.title,
-            kind: item.kind,
-            source: item.source,
-            url: item.url,
-            password: item.password || '',
-            size_text: item.size_text || '',
-            target_path: target.source_path,
-            target_task_id: target.task_id || '',
-            target_label: target.label,
-          }),
-        });
-        toast((item.kind === '115' || item.kind === 'quark')
-          ? `已 0 秒秒存到 ${target.source_path}，正在自动入库并刷新 Emby！`
-          : `已推送 115 离线（目标 ${target.source_path}），完成后自动扫库刷新 Emby`);
-        await refreshWishList();
-        btn.textContent = '已提交 ✓';
-      } catch (err) {
-        toast(err.message, true);
-        btn.disabled = false;
-        btn.textContent = oldText;
-      }
+  $('wish-results-list').onclick = e => {
+    const trigger = e.target.closest('[data-wish-open]');
+    if (!trigger) return;
+    const idx = parseInt(trigger.dataset.wishOpen, 10);
+    if (Number.isFinite(idx) && wishSearchGroups[idx]) {
+      const mediaHint = wishSearchData?.meta?.media_type || $('wish-cat')?.value || 'all';
+      openMoviePickModal(wishSearchGroups[idx], mediaHint);
     }
   };
 
@@ -2488,17 +2461,23 @@
     if (r4kSubmitIdx !== undefined) {
       const item = activeR4KGroup.resources[parseInt(r4kSubmitIdx, 10)];
       if (!item) return;
-      let target = wishTargets[parseInt($('r4k-pick-target').value, 10)];
-      if (!target || target.cloud === 'quark') {
+      const isQuark = item.kind === 'quark';
+      const isInstant = item.kind === '115' || isQuark;
+      let target = isQuark
+        ? wishTargets[parseInt($('r4k-pick-quark-target')?.value, 10)]
+        : wishTargets[parseInt($('r4k-pick-target')?.value, 10)];
+      if (isQuark && (!target || target.cloud !== 'quark')) {
+        target = wishTargets.find(t => t.cloud === 'quark');
+      } else if (!isQuark && (!target || target.cloud === 'quark')) {
         target = wishTargets.find(t => t.cloud !== 'quark');
       }
       if (!target) {
-        toast('请先在系统设置中配置 115 存放目录', true);
+        toast(isQuark ? '请先在系统设置中配置夸克存放目录' : '请先在系统设置中配置 115 存放目录', true);
         return;
       }
       btn.disabled = true;
       const oldText = btn.textContent;
-      btn.textContent = item.kind === '115' ? '秒存中…' : '提交中…';
+      btn.textContent = isInstant ? '秒存中…' : '提交中…';
       try {
         await api('/api/wish/submit', {
           method: 'POST',
@@ -2514,7 +2493,7 @@
             target_label: target.label,
           }),
         });
-        toast(item.kind === '115'
+        toast(isInstant
           ? `已秒存到 ${target.source_path}，可在「入库队列」查看进度`
           : `已推送 115 离线（目标 ${target.source_path}），可在「入库队列」查看进度`);
         await refreshWishList().catch(() => {});

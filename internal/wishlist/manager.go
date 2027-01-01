@@ -145,7 +145,7 @@ func (m *Manager) Close() {
 	m.wg.Wait()
 }
 
-// Search 执行多源聚合搜种。
+// Search 执行多源聚合搜种（附带豆瓣评分、海报与本地库查重，供前端按影片聚合为海报墙）。
 func (m *Manager) Search(ctx context.Context, query, category string) *SearchResponse {
 	cfg := m.hooks.GetConfig()
 	return SearchAll(ctx, m.hc, SearchOptions{
@@ -155,6 +155,7 @@ func (m *Manager) Search(ctx context.Context, query, category string) *SearchRes
 		TorznabURL: cfg.Wishlist.TorznabURL,
 		TorznabKey: cfg.Wishlist.TorznabKey,
 		Tasks:      cfg.Tasks,
+		Cache:      m.doubanCache,
 	})
 }
 

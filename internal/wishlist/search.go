@@ -23,32 +23,44 @@ import (
 	"strm-gen/internal/source"
 )
 
-// SearchResult 描述聚合搜种返回的单条资源候选（支持 115 分享秒存、磁力离线、电驴离线）。
+// SearchResult 描述聚合搜种返回的单条资源候选（支持 115 分享秒存、夸克 4K 秒存、磁力离线、电驴离线），
+// 并附带规范片名、年份、豆瓣评分与海报，支持前端按同一影片合并成海报墙展示。
 type SearchResult struct {
-	ID          string   `json:"id"`
-	Kind        string   `json:"kind"` // "115" | "magnet" | "ed2k"
-	Source      string   `json:"source"`
-	SourceGroup string   `json:"source_group"` // "pan115" | "cn_magnet" | "tpb" | "eztv" | "mikan" | "torznab"
-	Title       string   `json:"title"`
-	URL         string   `json:"url"`
-	Password    string   `json:"password,omitempty"`
-	InfoHash    string   `json:"info_hash,omitempty"`
-	SizeBytes   int64    `json:"size_bytes,omitempty"`
-	SizeText    string   `json:"size_text,omitempty"`
-	Seeders     int      `json:"seeders,omitempty"`
-	Quality     string   `json:"quality,omitempty"` // "4K" | "1080P" | "720P" | ""
-	Tags        []string `json:"tags,omitempty"`
-	PublishTime string   `json:"publish_time,omitempty"`
-	Score       int      `json:"score"`
+	ID            string   `json:"id"`
+	Kind          string   `json:"kind"` // "115" | "quark" | "magnet" | "ed2k"
+	Source        string   `json:"source"`
+	SourceGroup   string   `json:"source_group"` // "pan115" | "quark" | "cn_magnet" | "tpb" | "eztv" | "mikan" | "torznab"
+	Title         string   `json:"title"`
+	MovieTitle    string   `json:"movie_title,omitempty"`
+	OriginalTitle string   `json:"original_title,omitempty"`
+	Year          string   `json:"year,omitempty"`
+	URL           string   `json:"url"`
+	Password      string   `json:"password,omitempty"`
+	InfoHash      string   `json:"info_hash,omitempty"`
+	SizeBytes     int64    `json:"size_bytes,omitempty"`
+	SizeText      string   `json:"size_text,omitempty"`
+	Seeders       int      `json:"seeders,omitempty"`
+	Quality       string   `json:"quality,omitempty"` // "4K" | "1080P" | "720P" | ""
+	Tags          []string `json:"tags,omitempty"`
+	PublishTime   string   `json:"publish_time,omitempty"`
+	Score         int      `json:"score"`
+
+	DoubanID      string   `json:"douban_id,omitempty"`
+	DoubanRating  float64  `json:"douban_rating,omitempty"`
+	DoubanVotes   int      `json:"douban_votes,omitempty"`
+	DoubanURL     string   `json:"douban_url,omitempty"`
+	PosterURL     string   `json:"poster_url,omitempty"`
+	IMDBID        string   `json:"imdb_id,omitempty"`
+	ExistingLocal []string `json:"existing_local,omitempty"`
 }
 
 // SearchResponse 封装完整的多源搜种结果、元数据与各源状态摘要。
 type SearchResponse struct {
-	Meta         *MediaMeta        `json:"meta"`
-	Results      []SearchResult    `json:"results"`
-	SourceCounts map[string]int    `json:"source_counts"`
-	Warnings     []string          `json:"warnings,omitempty"`
-	ElapsedMs    int64             `json:"elapsed_ms"`
+	Meta         *MediaMeta     `json:"meta"`
+	Results      []SearchResult `json:"results"`
+	SourceCounts map[string]int `json:"source_counts"`
+	Warnings     []string       `json:"warnings,omitempty"`
+	ElapsedMs    int64          `json:"elapsed_ms"`
 }
 
 // SearchOptions 定义一次聚合搜种请求的参数与外部源配置。
@@ -59,6 +71,7 @@ type SearchOptions struct {
 	TorznabURL string
 	TorznabKey string
 	Tasks      []config.TaskConfig
+	Cache      *doubanRatingCache
 }
 
 var (
@@ -250,6 +263,7 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 	wg.Wait()
 
 	ranked := rankAndDedupResults(all, meta)
+	enrichSearchResultsWithMetaAndDouban(ctx, hc, ranked, meta, opts.Cache, opts.Tasks)
 	counts := map[string]int{}
 	for _, r := range ranked {
 		counts[r.SourceGroup]++
@@ -260,6 +274,190 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 		SourceCounts: counts,
 		Warnings:     warnings,
 		ElapsedMs:    time.Since(start).Milliseconds(),
+	}
+}
+
+// enrichSearchResultsWithMetaAndDouban 为搜索结果逐条提取规范片名与年份，并用持久化豆瓣缓存 + 限时并发查豆瓣
+// 补齐海报、豆瓣评分与统一中文译名，使同一部电影/剧集的中英文多源资源在前端海报墙中自动合并为一张卡片。
+func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, results []SearchResult, meta *MediaMeta, cache *doubanRatingCache, tasks []config.TaskConfig) {
+	if len(results) == 0 {
+		return
+	}
+	now := time.Now()
+	const (
+		doubanWebBase    = "https://www.douban.com"
+		doubanBase       = "https://movie.douban.com"
+		doubanMobileBase = "https://m.douban.com"
+	)
+
+	metaTitleNorm := ""
+	metaOrigNorm := ""
+	if meta != nil {
+		metaTitleNorm = normalizeForLocalMatch(meta.Title)
+		metaOrigNorm = normalizeForLocalMatch(meta.OriginalTitle)
+	}
+
+	type lookupKey struct {
+		key   string
+		title string
+		year  string
+	}
+	cacheMap := map[string]doubanInfo{}
+	var pending []lookupKey
+	seenPending := map[string]bool{}
+
+	// 先查一次主搜索词本身的豆瓣评分（供同片兜底复用）
+	var primaryInfo doubanInfo
+	if meta != nil && strings.TrimSpace(meta.Title) != "" {
+		pk := normalizeForLocalMatch(meta.Title) + "|" + strings.TrimSpace(meta.Year)
+		if info, hit := cache.get(pk, now); hit {
+			primaryInfo = info
+			cacheMap[pk] = info
+		} else {
+			pending = append(pending, lookupKey{key: pk, title: meta.Title, year: meta.Year})
+			seenPending[pk] = true
+		}
+	}
+
+	// 1. 提取每条结果的片名与年份，并汇总待查豆瓣的唯一片名
+	for i := range results {
+		mt, yr := extractMovieTitleAndYear(results[i].Title)
+		if mt == "" && meta != nil {
+			mt = meta.Title
+		}
+		if yr == "" && meta != nil && metaTitleNorm != "" && normalizeForLocalMatch(mt) == metaTitleNorm {
+			yr = meta.Year
+		}
+		results[i].MovieTitle = mt
+		results[i].Year = yr
+
+		norm := normalizeForLocalMatch(mt)
+		if norm == "" {
+			continue
+		}
+		ck := norm + "|" + yr
+		if _, ok := cacheMap[ck]; ok {
+			continue
+		}
+		if info, hit := cache.get(ck, now); hit {
+			cacheMap[ck] = info
+			continue
+		}
+		if !seenPending[ck] && len(pending) < 14 {
+			seenPending[ck] = true
+			pending = append(pending, lookupKey{key: ck, title: mt, year: yr})
+		}
+	}
+
+	// 2. 限时并发补齐未命中缓存的豆瓣海报与评分（上限 4.5s，绝不拖慢搜索响应）
+	if len(pending) > 0 && hc != nil {
+		dCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
+		defer cancel()
+		jobCh := make(chan lookupKey, len(pending))
+		for _, p := range pending {
+			jobCh <- p
+		}
+		close(jobCh)
+
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		workers := 5
+		if len(pending) < workers {
+			workers = len(pending)
+		}
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobCh {
+					if dCtx.Err() != nil {
+						return
+					}
+					jCtx, jCancel := context.WithTimeout(dCtx, 3500*time.Millisecond)
+					info, ok := lookupDoubanMovie(jCtx, hc, doubanWebBase, doubanBase, doubanMobileBase, job.title, "", job.year, now)
+					jCancel()
+					if ok && info.ID != "" {
+						if cache != nil {
+							cache.set(job.key, info)
+						}
+						mu.Lock()
+						cacheMap[job.key] = info
+						mu.Unlock()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if cache != nil {
+			cache.save()
+		}
+	}
+
+	if meta != nil && primaryInfo.ID == "" && strings.TrimSpace(meta.Title) != "" {
+		pk := normalizeForLocalMatch(meta.Title) + "|" + strings.TrimSpace(meta.Year)
+		if info, ok := cacheMap[pk]; ok && info.ID != "" {
+			primaryInfo = info
+		}
+	}
+
+	localIndex := buildLocalLibraryIndex(tasks)
+
+	// 3. 回填豆瓣信息与本地查重标记
+	for i := range results {
+		r := &results[i]
+		norm := normalizeForLocalMatch(r.MovieTitle)
+		ck := norm + "|" + r.Year
+		info, hasInfo := cacheMap[ck]
+		if (!hasInfo || info.ID == "") && r.Year != "" {
+			if info2, ok2 := cacheMap[norm+"|"]; ok2 && info2.ID != "" {
+				info = info2
+				hasInfo = true
+			}
+		}
+		// 如果该条目与主搜索元数据完全同片（中/英文名一致且年份不冲突），复用主搜索词的豆瓣评分/海报/IMDB
+		sameAsMeta := meta != nil && ((metaTitleNorm != "" && norm == metaTitleNorm) || (metaOrigNorm != "" && norm == metaOrigNorm)) &&
+			(r.Year == "" || meta.Year == "" || r.Year == meta.Year)
+		if (!hasInfo || info.ID == "") && sameAsMeta && primaryInfo.ID != "" {
+			info = primaryInfo
+			hasInfo = true
+		}
+
+		if hasInfo && info.ID != "" {
+			r.DoubanID = info.ID
+			r.DoubanRating = info.Rating
+			r.DoubanVotes = info.Votes
+			r.DoubanURL = info.URL
+			if info.PosterURL != "" {
+				r.PosterURL = info.PosterURL
+			}
+			if info.Title != "" && hasHan(info.Title) {
+				if !hasHan(r.MovieTitle) {
+					r.OriginalTitle = r.MovieTitle
+				}
+				r.MovieTitle = info.Title
+			}
+			if r.Year == "" && info.Year != "" {
+				r.Year = info.Year
+			}
+		}
+		if sameAsMeta && meta != nil {
+			if r.PosterURL == "" && meta.PosterURL != "" {
+				r.PosterURL = meta.PosterURL
+			}
+			if r.IMDBID == "" && meta.IMDBID != "" {
+				r.IMDBID = meta.IMDBID
+			}
+			if r.OriginalTitle == "" && meta.OriginalTitle != "" {
+				r.OriginalTitle = meta.OriginalTitle
+			}
+			if r.Year == "" && meta.Year != "" {
+				r.Year = meta.Year
+			}
+		}
+		if r.MovieTitle == "" {
+			r.MovieTitle = r.Title
+		}
+		r.ExistingLocal = matchLocalLibraryIndex(localIndex, r.MovieTitle, r.OriginalTitle)
 	}
 }
 
