@@ -99,7 +99,7 @@ var (
 	re4KSignal     = regexp.MustCompile(`(?i)(?:2160p|4k|uhd|remux)`)
 	reTVOrNonMovie = regexp.MustCompile(`(?i)📺|\bS\d{1,2}E\d{1,3}\b|\bS\d{1,2}\s*[-~]\s*S?\d{1,2}\b|\bS0?\d\b|\bE[Pp]?\d{1,3}\b|\bSeason\s*\d+\b|\bComplete\s+Series\b|\[01-\d+|全\s*\d+\s*[集期话]|共\s*\d+\s*[集期话]|更新至|第\s*\d+\s*[集季期话]|两季|三季|四季|五季|全季|多季|季全|TV全集|剧集|连续剧|韩剧|美剧|日剧|国剧|国产剧|短剧|综艺|真人秀|演唱会|有声书|合集打包|系列合集|\d+部合集`)
 	reReleaseYear  = regexp.MustCompile(`(?:^|[^\d])((?:19\d{2}|20[0-3]\d))(?:[^\d]|$)`)
-	reTechCutoff        = regexp.MustCompile(`(?i)(?:^|[\s.\-_【\[\(（·])(?:2160p|1080p|720p|4k|uhd|blu-?ray|bdrip|remux|web-?dl|webrip|hdr10\+?|hdr|sdr|dv|dolby|h\.?265|x265|hevc|h\.?264|x264|iso|原盘|国语|粤语|双语|中字|简繁|特效字幕|杜比|高码|修复|无水印|完结|更新至|更至|更\d+[集期话]|全\s*\d+\s*[集期话]|mkv|mp4)(?:$|[\s.\-_】\]\)）·\d第])`)
+	reTechCutoff        = regexp.MustCompile(`(?i)(?:^|[\s.\-_【\[\(（·])(?:s\d{1,2}e\d{1,3}|s\d{1,2}|season\s*\d+|2160p|1080p|720p|4k|uhd|blu-?ray|bdrip|remux|web-?dl|webrip|hdr10\+?|hdr|sdr|dv|dolby|h\.?265|x265|hevc|h\.?264|x264|iso|原盘|国语|粤语|双语|中字|简繁|特效字幕|杜比|高码|修复|无水印|完结|更新至|更至|更\d+[集期话]|全\s*\d+\s*[集期话]|mkv|mp4)(?:$|[\s.\-_】\]\)）·\d第])`)
 	reLeadingYearPrefix = regexp.MustCompile(`(?i)^((?:19|20)\d{2})\s*(?:4k|2160p|1080p|uhd|hdr)?\s*[|｜/·\-—:：]\s*`)
 	reLeadingDecor      = regexp.MustCompile(`^(?:[\s📺🎭🎬🗄🔥⭐★☆💎📀🎥🎞️📌🔴🟢🟡🔵▶►•·|/\-]+|(?:资源名称|片名|名称|电影|4K电影|推荐)\s*[:：]\s*)+`)
 	reBracketTag   = regexp.MustCompile(`^(?:\[[^\]]{1,28}\]|【[^】]{1,28}】)\s*`)

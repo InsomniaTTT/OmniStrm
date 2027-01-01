@@ -190,6 +190,10 @@ func TestSearchSkeletonBucketing_HarryPotter2026(t *testing.T) {
 	check("Harry.Potter.and.the.Sorcerers.Stone.2001.2160p.UHD.BluRay", "1295038")
 	check("哈利·波特与魔法石 (2001) 4K HDR 国英双语", "1295038")
 	check("哈利·波特与魔法石 2026 S01E01 4K", "36343738")
+	check("Harry.Potter.S01E01.2160p.HMAX.WEB-DL.DDP5.1.ENG.Atmos.ITA.H265-TBK", "36343738")
+	check("Harry Potter 2026 S01E01 PROPER 1080P AMZN WEB-RIP", "36343738")
+	check("📺 Harry Potter (2026)", "36343738")
+	check("Harry Potter Wizards of Baking S03E02 1080p AMZN WEB-DL", "")
 	check("Harry.Potter.and.the.Chamber.of.Secrets.2002.2160p.REMUX", "1296996")
 	check("哈利波特与密室 4K 蓝光原盘", "1296996")
 }

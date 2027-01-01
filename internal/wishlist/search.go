@@ -470,12 +470,25 @@ func matchSkeletonEntity(rawTitle, extractedTitle, extractedYear, coreCNNorm, co
 			score += 50
 		}
 
-		// 5. 若资源是剧集格式（S01E01 / 全8集）则偏好剧版候选
+		// 5. 若候选卡是剧集（如 2026 HBO 哈利波特剧版）且资源明确带有剧集特征（S01E01 / 更02集 / 全8集 / 📺）
+		// 且提取出的纯剧名精确匹配系列主名或剧版片名（排除 Wizards of Baking 等衍生综艺），强力归桶到该剧版卡片
 		if c.IsTV && reTVOrNonMovie.MatchString(rawTitle) {
-			score += 25
+			score += 30
+			matchesCore := (coreCNNorm != "" && (extNorm == coreCNNorm || extNorm == c.NormTitle)) ||
+				(coreEngNorm != "" && (extNorm == coreEngNorm || extNorm == c.NormSub))
+			if matchesCore {
+				score += 60
+			}
 		}
 
-		// 防止仅靠年份（45 分）或仅靠主系列名误判：至少需要 >= 50 分（或 年份+副标题/完整名）
+		// 6. 若资源带了精确年份且片名正好等于系列主名（如 "Harry Potter 2026"、"哈利波特 2026"），直接命中同年份卡片
+		if extractedYear != "" && c.Year == extractedYear {
+			if (coreCNNorm != "" && extNorm == coreCNNorm) || (coreEngNorm != "" && extNorm == coreEngNorm) {
+				score += 45
+			}
+		}
+
+		// 防止仅靠年份（45 分）误判：至少需要 >= 50 分（且命中副标题/完整名/剧集核心/同年份核心）
 		if score >= 50 && (subHit > 0 || score >= 85 || len(skel) == 1) {
 			if score > bestScore {
 				bestScore = score
@@ -641,6 +654,18 @@ func buildSearchDoubanSkeleton(ctx context.Context, hc *http.Client, meta *Media
 			}()
 		}
 		wg.Wait()
+	}
+
+	// 若骨架中存在「同名电影 + 同名剧版」（例如 2001 影版《哈利·波特与魔法石》和 2026 HBO 剧版《哈利·波特与魔法石》），
+	// 自动给剧版卡片追加「（剧版）」标识，让用户在海报墙一眼区分剧版与老电影。
+	titleCount := map[string]int{}
+	for _, c := range skel {
+		titleCount[c.NormTitle]++
+	}
+	for i := range skel {
+		if skel[i].IsTV && titleCount[skel[i].NormTitle] > 1 && !strings.Contains(skel[i].Title, "剧版") {
+			skel[i].Title = skel[i].Title + "（剧版）"
+		}
 	}
 	return skel
 }
