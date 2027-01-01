@@ -111,7 +111,7 @@ type Daily4KConfig struct {
 	Enable        *bool   `yaml:"enable,omitempty" json:"enable,omitempty"`                   // 是否启用每日早报，默认 true
 	Time          string  `yaml:"time,omitempty" json:"time,omitempty"`                       // 每天几点推送（HH:MM），默认 "09:00"
 	Days          int     `yaml:"days,omitempty" json:"days,omitempty"`                       // 上架时间范围（天），默认 30
-	YearScope     string  `yaml:"year_scope,omitempty" json:"year_scope,omitempty"`           // 上映年份范围：thisyear（默认）| recent2y | all
+	YearScope     string  `yaml:"year_scope,omitempty" json:"year_scope,omitempty"`           // 上映年份范围：recent2y（默认）| thisyear | all
 	MinRating     float64 `yaml:"min_rating,omitempty" json:"min_rating,omitempty"`           // 最低豆瓣评分，默认 6.0
 	HideLocal     *bool   `yaml:"hide_local,omitempty" json:"hide_local,omitempty"`           // 排除本地媒体库已有影片，默认 true
 	SendWhenEmpty bool    `yaml:"send_when_empty,omitempty" json:"send_when_empty,omitempty"` // 当天无新增影片时是否也发送简报
@@ -145,13 +145,13 @@ func (d Daily4KConfig) EffectiveDays() int {
 	return d.Days
 }
 
-// EffectiveYearScope 返回上映年份筛选范围（默认 "thisyear"）。
+// EffectiveYearScope 返回上映年份筛选范围（默认 "recent2y"，避免跨年初期筛选为空）。
 func (d Daily4KConfig) EffectiveYearScope() string {
 	switch strings.ToLower(strings.TrimSpace(d.YearScope)) {
 	case "recent2y", "all", "thisyear":
 		return strings.ToLower(strings.TrimSpace(d.YearScope))
 	default:
-		return "thisyear"
+		return "recent2y"
 	}
 }
 

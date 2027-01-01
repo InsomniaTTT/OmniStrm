@@ -299,7 +299,7 @@
     $('daily4k-enable').checked = d4.enable !== false;
     $('daily4k-time').value = d4.time || '09:00';
     $('daily4k-days').value = String(d4.days || 30);
-    $('daily4k-year-scope').value = d4.year_scope || 'thisyear';
+    $('daily4k-year-scope').value = d4.year_scope || 'recent2y';
     $('daily4k-min-rating').value = String(d4.min_rating === undefined || d4.min_rating === 0 ? 6.0 : (d4.min_rating < 0 ? 0 : d4.min_rating));
     $('daily4k-hide-local').checked = d4.hide_local !== false;
     $('daily4k-send-empty').checked = !!d4.send_when_empty;
@@ -1179,11 +1179,28 @@
       : rawPoster;
   }
 
+  function syncYearScopeLabels() {
+    const curYear = new Date().getFullYear();
+    const updateSelect = (id, withHint) => {
+      const sel = $(id);
+      if (!sel) return;
+      for (const opt of sel.options) {
+        if (opt.value === 'recent2y') opt.textContent = `近两年新片（${curYear - 1}–${curYear}）`;
+        else if (opt.value === 'thisyear') opt.textContent = `仅今年新片（${curYear}）`;
+        else if (opt.value === 'all' && withHint) opt.textContent = '全部年份（含经典 4K 洗版）';
+      }
+    };
+    updateSelect('r4k-year-scope', true);
+    updateSelect('daily4k-year-scope', false);
+  }
+  syncYearScopeLabels();
+
   function renderRecent4K() {
     if (!recent4kData) return;
+    syncYearScopeLabels();
     const { items = [], warnings = [], generated_at, from_cache, elapsed_ms = 0, days = 30 } = recent4kData;
 
-    const yearScope = $('r4k-year-scope')?.value || 'thisyear';
+    const yearScope = $('r4k-year-scope')?.value || 'recent2y';
     const curYear = new Date().getFullYear();
     const matchYearScope = it => {
       if (yearScope === 'all') return true;
@@ -1260,7 +1277,7 @@
       : `${(elapsed_ms / 1000).toFixed(1)}s`;
     $('r4k-meta-bar').innerHTML = `<span>${esc(summaryParts.join(' · '))}</span><span>${esc(cacheText)}</span>`;
 
-    const hasCustomFilter = days !== 30 || yearScope !== 'thisyear' || minRating > 0 || sortBy !== 'date' || !!kw || !hideLocal;
+    const hasCustomFilter = days !== 30 || yearScope !== 'recent2y' || minRating > 0 || sortBy !== 'date' || !!kw || !hideLocal;
     $('btn-r4k-toggle-filters')?.classList.toggle('has-filter', hasCustomFilter);
 
     const warnEl = $('r4k-warnings');
@@ -1273,7 +1290,10 @@
 
     const box = $('r4k-list');
     if (!groups.length) {
-      box.innerHTML = '<div class="logs-empty" style="grid-column:1/-1">当前筛选下暂无 4K 电影，点「筛选 ▾」放宽条件或切「全部年份」查看。</div>';
+      const hintBtn = yearScope === 'thisyear' && items.length > 0
+        ? ` <button type="button" class="btn primary sm" data-r4k-switch-year="recent2y" style="margin-left:8px">切到 ${curYear - 1}–${curYear} 新片</button>`
+        : '';
+      box.innerHTML = `<div class="logs-empty" style="grid-column:1/-1">当前筛选下暂无 4K 电影，点「筛选 ▾」放宽条件或切「全部年份」查看。${hintBtn}</div>`;
       return;
     }
 
@@ -1823,7 +1843,7 @@
             enable: $('daily4k-enable').checked,
             time: $('daily4k-time').value.trim() || '09:00',
             days: parseInt($('daily4k-days').value, 10) || 30,
-            year_scope: $('daily4k-year-scope').value || 'thisyear',
+            year_scope: $('daily4k-year-scope').value || 'recent2y',
             min_rating: Number.isFinite(minR) ? (minR === 0 ? -1 : minR) : 6.0,
             hide_local: $('daily4k-hide-local').checked,
             send_when_empty: $('daily4k-send-empty').checked,
@@ -2422,6 +2442,12 @@
     renderRecent4K();
   };
   $('r4k-list').onclick = e => {
+    const sw = e.target.closest('[data-r4k-switch-year]');
+    if (sw) {
+      if ($('r4k-year-scope')) $('r4k-year-scope').value = sw.dataset.r4kSwitchYear;
+      renderRecent4K();
+      return;
+    }
     const trigger = e.target.closest('[data-r4k-open]');
     if (!trigger) return;
     const idx = parseInt(trigger.dataset.r4kOpen, 10);

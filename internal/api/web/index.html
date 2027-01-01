@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.3.0">
+  <link rel="stylesheet" href="/styles.css?v=5.3.1">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -194,8 +194,8 @@
               <div class="field">
                 <label for="r4k-year-scope">上映年份</label>
                 <select id="r4k-year-scope">
-                  <option value="thisyear" selected>仅今年新片（2026）</option>
-                  <option value="recent2y">近两年新片（2025–2026）</option>
+                  <option value="recent2y" selected>近两年新片</option>
+                  <option value="thisyear">仅今年新片</option>
                   <option value="all">全部年份（含经典 4K 洗版）</option>
                 </select>
               </div>
@@ -731,8 +731,8 @@
               <div class="field">
                 <label for="daily4k-year-scope">上映年份</label>
                 <select id="daily4k-year-scope">
-                  <option value="thisyear" selected>仅今年新片</option>
-                  <option value="recent2y">近两年新片</option>
+                  <option value="recent2y" selected>近两年新片</option>
+                  <option value="thisyear">仅今年新片</option>
                   <option value="all">全部年份</option>
                 </select>
               </div>
@@ -1515,6 +1515,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.3.0"></script>
+  <script src="/app.js?v=5.3.1"></script>
 </body>
 </html>
