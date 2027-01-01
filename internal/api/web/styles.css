@@ -70,32 +70,32 @@
   --shadow-lg: 6px 6px 0 var(--ink);
 }
 
-/* 像素暗夜（高对比深灰蓝护眼配色，文字与边框清晰锐利） */
+/* 像素暗夜（复古炭黑 × 影院琥珀金，无深蓝偏色，海报墙高质感护眼） */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --bg: #0f131a;
-  --bg-elevated: #1a202c;
-  --bg-subtle: #242d3d;
-  --text: #f8fafc;
-  --muted: #c2cfe2;
-  --ink: #05070a;
-  --border: #64748b;
-  --border-soft: #3d4b63;
-  --grid-dot: rgba(148, 163, 184, 0.14);
-  --accent: #34d399;
-  --accent-hover: #6ee7b7;
-  --on-accent: #052e16;
-  --accent-soft: #103b2a;
-  --green: #34d399;
-  --green-soft: #103b2a;
-  --red: #fb7185;
-  --red-soft: #3f1520;
-  --amber: #fbbf24;
-  --amber-soft: #3b2a0c;
-  --src-openlist: #60a5fa;
-  --src-openlist-soft: #162e4d;
-  --red-border: #fb7185;
-  --amber-border: #fbbf24;
+  --bg: #121110;
+  --bg-elevated: #1c1a18;
+  --bg-subtle: #282522;
+  --text: #f2ece1;
+  --muted: #aba194;
+  --ink: #070605;
+  --border: #574f46;
+  --border-soft: #36312b;
+  --grid-dot: rgba(242, 236, 225, 0.08);
+  --accent: #f0a330;
+  --accent-hover: #fbbf49;
+  --on-accent: #1a1207;
+  --accent-soft: #382710;
+  --green: #68c97a;
+  --green-soft: #1b3021;
+  --red: #ee6b6e;
+  --red-soft: #38191b;
+  --amber: #f5b841;
+  --amber-soft: #382910;
+  --src-openlist: #7eb6d9;
+  --src-openlist-soft: #1b2933;
+  --red-border: #ee6b6e;
+  --amber-border: #f5b841;
   --src-tree: var(--amber);
   --src-tree-soft: var(--amber-soft);
   --src-local: var(--green);
@@ -2056,34 +2056,34 @@ code {
   }
 }
 
-/* 暗夜模式专属高对比度增强（文字、输入框、按钮、徽章清晰不发灰） */
+/* 暗夜模式专属高对比度增强（暖炭黑 × 复古琥珀金，干净无冷蓝偏色） */
 :root[data-theme="dark"] .topbar {
-  background: #141923;
-  border-bottom-color: #475569;
+  background: #171513;
+  border-bottom-color: #463f38;
 }
 :root[data-theme="dark"] .nav-item {
-  color: #cbd5e1;
+  color: #c6bdb0;
 }
 :root[data-theme="dark"] .nav-item.active {
-  background: #123c2b;
-  color: #6ee7b7;
-  box-shadow: inset 0 -4px 0 #34d399;
-  border-left-color: #34d399;
-  border-right-color: #34d399;
+  background: #332410;
+  color: #fbbf49;
+  box-shadow: inset 0 -4px 0 #f0a330;
+  border-left-color: #f0a330;
+  border-right-color: #f0a330;
 }
 :root[data-theme="dark"] .btn.ghost {
-  background: #202838;
-  color: #f8fafc;
-  border-color: #64748b;
+  background: #23201d;
+  color: #f2ece1;
+  border-color: #574f46;
 }
 :root[data-theme="dark"] .btn.ghost:hover:not(:disabled) {
-  background: #2b364b;
-  border-color: #94a3b8;
+  background: #302c27;
+  border-color: #8c7e6f;
 }
 :root[data-theme="dark"] .r4k-card-actions .btn.subtle {
-  background: #242d3d;
-  color: #e2e8f0;
-  border-color: #475569;
+  background: #26231f;
+  color: #e6dfd3;
+  border-color: #4a433b;
 }
 :root[data-theme="dark"] .field input,
 :root[data-theme="dark"] .field select,
@@ -2091,46 +2091,55 @@ code {
 :root[data-theme="dark"] .hero-cat-select,
 :root[data-theme="dark"] .search-box input,
 :root[data-theme="dark"] .item-target-select {
-  background: #121721;
-  color: #f8fafc;
-  border-color: #64748b;
+  background: #151311;
+  color: #f2ece1;
+  border-color: #574f46;
 }
 :root[data-theme="dark"] .field input::placeholder,
 :root[data-theme="dark"] .field textarea::placeholder,
 :root[data-theme="dark"] .hero-search input::placeholder {
-  color: #8b9bb4;
+  color: #82786c;
 }
 :root[data-theme="dark"] .r4k-raw-title {
-  color: #c2cfe2;
+  color: #cfc6b8;
   opacity: 0.96;
 }
 :root[data-theme="dark"] .pill {
-  color: #cbd5e1;
+  color: #c6bdb0;
 }
 :root[data-theme="dark"] .pill:hover {
-  background: #283244;
-  color: #fff;
+  background: #2b2723;
+  color: #f7f2ea;
 }
 :root[data-theme="dark"] .pill.active {
-  background: #34d399;
-  color: #052e16;
-  border-color: #6ee7b7;
+  background: #f0a330;
+  color: #1a1207;
+  border-color: #fbbf49;
 }
 :root[data-theme="dark"] .count-chip {
-  background: #242d3d;
-  color: #f8fafc;
-  border-color: #64748b;
+  background: #282522;
+  color: #f2ece1;
+  border-color: #574f46;
+}
+:root[data-theme="dark"] .r4k-res-row,
+:root[data-theme="dark"] .r4k-pick-toolbar {
+  background: #171513;
+  border-color: #463f38;
+}
+:root[data-theme="dark"] .r4k-res-row:hover {
+  background: #23201d;
+  border-color: #f0a330;
 }
 :root[data-theme="dark"] .tvt-pending-box {
-  background: #103527;
-  border-color: #34d399;
+  background: #2b2010;
+  border-color: #f0a330;
 }
 :root[data-theme="dark"] .tvt-pending-row {
-  background: #161d29;
-  border-color: #475569;
+  background: #1b1916;
+  border-color: #4a433b;
 }
 :root[data-theme="dark"] code {
-  background: #242d3d;
-  color: #e2e8f0;
-  border-color: #475569;
+  background: #282522;
+  color: #ebdcb9;
+  border-color: #4a433b;
 }
