@@ -220,3 +220,40 @@ func TestLocalLibraryIndex_NFOMatching(t *testing.T) {
 		t.Fatalf("unexpected false positive match: %v", hits)
 	}
 }
+
+func TestRankAndDedupResults_PreservesTPBWhenPanSouOverflows(t *testing.T) {
+	var raw []SearchResult
+	// 模拟 PanSou 返回 90 条高分 115 分享
+	for i := 0; i < 90; i++ {
+		raw = append(raw, SearchResult{
+			Kind:        "115",
+			Source:      "115秒存·tg",
+			SourceGroup: "pan115",
+			Title:       "哈利波特 4K 国英双语 " + string(rune('A'+(i%26))),
+			URL:         "https://115.com/s/sw" + string(rune('a'+(i%26))) + string(rune('0'+(i%10))) + string(rune('a'+((i/10)%26))),
+		})
+	}
+	// 模拟海盗湾返回 1 条 4K VIP 0 做种美剧种子
+	raw = append(raw, SearchResult{
+		Kind:        "magnet",
+		Source:      "海盗湾 TPB",
+		SourceGroup: "tpb",
+		Title:       "Harry.Potter.S01E01.2160p.HMAX.WEB-DL.DDP5.1.ENG.Atmos.ITA.H265-TBK",
+		URL:         "magnet:?xt=urn:btih:5b241c67440271f85d9eec6071d43b3d66f0b485",
+		InfoHash:    "5b241c67440271f85d9eec6071d43b3d66f0b485",
+		Seeders:     0,
+		Tags:        []string{"VIP认证"},
+		IMDBID:      "tt13918446",
+	})
+
+	ranked := rankAndDedupResults(raw, &MediaMeta{Query: "HarryPotter2026", Year: "2026", IMDBID: "tt13918446"})
+	foundTPB := false
+	for _, r := range ranked {
+		if r.SourceGroup == "tpb" {
+			foundTPB = true
+		}
+	}
+	if !foundTPB {
+		t.Fatalf("expected TPB result to be preserved despite 90 high-score PanSou items, got %d results with 0 TPB", len(ranked))
+	}
+}

@@ -912,38 +912,52 @@ func (m *Manager) fetchShowCandidates(ctx context.Context, cfg config.Config, sh
 		targetSeason = maxLocalSeason
 	}
 
-	// 1. 海盗湾 TPB（IMDB + 英文剧名+季号双路）
+	// 1. 海盗湾 TPB（IMDB cat=200 全视频 + 4K 美剧专属 cat=212 + 英文剧名+季号三路并发，确保不漏 2160p UHD 剧集）
 	if sh.IMDBID != "" || sh.EnglishTitle != "" {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			var tpbItems []EpisodeCandidate
-			var lastErr error
+			type tpbJob struct{ q, cat string }
+			var jobs []tpbJob
 			if sh.IMDBID != "" {
-				cCtx, cancel := context.WithTimeout(ctx, 16*time.Second)
-				items, err := fetchTPBTV(cCtx, m.hc, tpbBase, sh.IMDBID, "208")
-				cancel()
-				if err != nil {
-					lastErr = err
-				} else {
-					tpbItems = append(tpbItems, items...)
-				}
+				jobs = append(jobs, tpbJob{q: sh.IMDBID, cat: "200"})
 			}
 			if sh.EnglishTitle != "" {
+				// 显式查 cat=212（UHD/4K TV Shows，例如 Harry.Potter.S01E01.2160p.HMAX.WEB-DL...）
+				jobs = append(jobs, tpbJob{q: sh.EnglishTitle, cat: "212"})
 				q := sh.EnglishTitle
 				if targetSeason > 0 {
 					q = fmt.Sprintf("%s S%02d", sh.EnglishTitle, targetSeason)
 				}
-				cCtx, cancel := context.WithTimeout(ctx, 16*time.Second)
-				items, err := fetchTPBTV(cCtx, m.hc, tpbBase, q, "208")
-				cancel()
-				if err != nil {
-					lastErr = err
-				} else {
-					tpbItems = append(tpbItems, items...)
-				}
+				jobs = append(jobs, tpbJob{q: q, cat: "200"})
 			}
-			if len(tpbItems) == 0 && lastErr != nil {
+			var (
+				tMu     sync.Mutex
+				tpbItems []EpisodeCandidate
+				lastErr error
+				okAny   bool
+				tWG     sync.WaitGroup
+			)
+			for _, jb := range jobs {
+				jb := jb
+				tWG.Add(1)
+				go func() {
+					defer tWG.Done()
+					cCtx, cancel := context.WithTimeout(ctx, 16*time.Second)
+					items, err := fetchTPBTV(cCtx, m.hc, tpbBase, jb.q, jb.cat)
+					cancel()
+					tMu.Lock()
+					if err != nil {
+						lastErr = err
+					} else {
+						okAny = true
+						tpbItems = append(tpbItems, items...)
+					}
+					tMu.Unlock()
+				}()
+			}
+			tWG.Wait()
+			if !okAny && lastErr != nil {
 				add(nil, "海盗湾: "+lastErr.Error())
 				return
 			}
@@ -1346,7 +1360,15 @@ func groupAndRankEpisodeCandidates(sh TrackedSeries, raw []EpisodeCandidate, max
 		if !ok || s <= 0 || e <= 0 {
 			continue
 		}
-		if c.Kind != "115" && c.Seeders < minSeeders {
+		isVIP := false
+		for _, tg := range c.Tags {
+			if tg == "VIP" {
+				isVIP = true
+				break
+			}
+		}
+		// TPB 新发 4K VIP 剧集（cat=212）常被 apibay 报 0 做种但实际可秒离，放行 VIP 认证源
+		if c.Kind != "115" && !isVIP && c.Seeders < minSeeders {
 			continue
 		}
 		if !matchesShowTitle(c.Title, sh) {

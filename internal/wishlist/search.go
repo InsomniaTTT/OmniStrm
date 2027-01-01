@@ -682,7 +682,21 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 			continue
 		}
 
-		// B. 优先匹配豆瓣标准影视骨架
+		// B. 若 TPB/EZTV 自带精确 IMDB ID 且命中主搜索词，优先精准归到对应豆瓣主卡（如 tt13918446 -> 2026 哈利波特剧版）
+		if meta != nil && r.IMDBID != "" && meta.IMDBID != "" && strings.EqualFold(r.IMDBID, meta.IMDBID) && primarySkel != nil {
+			r.DoubanID = primarySkel.DoubanID
+			r.DoubanRating = primarySkel.Rating
+			r.DoubanVotes = primarySkel.Votes
+			r.DoubanURL = primarySkel.URL
+			r.PosterURL = primarySkel.PosterURL
+			r.MovieTitle = primarySkel.Title
+			r.OriginalTitle = primarySkel.SubTitle
+			r.Year = primarySkel.Year
+			r.GroupKey = "db:" + primarySkel.DoubanID
+			continue
+		}
+
+		// C. 优先匹配豆瓣标准影视骨架
 		if hit := matchSkeletonEntity(r.Title, mt, yr, coreCNNorm, coreEngNorm, skel); hit != nil {
 			r.DoubanID = hit.DoubanID
 			r.DoubanRating = hit.Rating
@@ -989,40 +1003,90 @@ func buildPanSouQueries(rawQ, baseQ string, meta *MediaMeta) []string {
 }
 
 func searchPirateBay(ctx context.Context, hc *http.Client, engQuery, engBase, imdbID, cat string) ([]SearchResult, error) {
-	catCode := "200"
-	switch cat {
-	case "movie":
-		catCode = "207"
-	case "tv":
-		catCode = "208"
+	// 海盗湾 Video 分类码：200=全部视频（同时覆盖 207 HD电影 + 208 HD剧集 + 211 4K电影 + 212 4K剧集）；
+	// 单独查 207 或 208 会直接漏掉 211/212 里的 4K UHD 资源！
+	var queries []struct {
+		q   string
+		cat string
 	}
-	query := imdbID
-	if query == "" {
-		query = engQuery
-	}
-	items, err := fetchPirateBayOnce(ctx, hc, query, catCode)
-	if err != nil {
-		return nil, err
-	}
-	// 若用指定分类或 IMDB 未命中，回退到 cat=200 + 规范英文片名（带年份）
-	if len(items) == 0 && (catCode != "200" || (imdbID != "" && engQuery != "")) {
-		fallbackQ := ""
-		if engQuery != "" && !hasHan(engQuery) && hasLatinLetters(engQuery) {
-			fallbackQ = engQuery
-		} else if catCode != "200" && imdbID != "" {
-			fallbackQ = imdbID
+	seenQ := map[string]bool{}
+	addQ := func(q, c string) {
+		q = strings.TrimSpace(q)
+		if q == "" {
+			return
 		}
-		if fallbackQ != "" {
-			if retry, rErr := fetchPirateBayOnce(ctx, hc, fallbackQ, "200"); rErr == nil {
-				items = retry
+		k := strings.ToLower(q) + "|" + c
+		if seenQ[k] {
+			return
+		}
+		seenQ[k] = true
+		queries = append(queries, struct{ q, cat string }{q: q, cat: c})
+	}
+
+	if imdbID != "" {
+		// 用 cat=200 按 IMDB 查全部视频（同时拿到 HD 与 4K 电影/剧集）
+		addQ(imdbID, "200")
+	}
+	if engBase != "" && !hasHan(engBase) && hasLatinLetters(engBase) {
+		// 显式并发补查 4K 专属分区（211 4K 电影 / 212 4K 剧集），避免刚上的 4K VIP 种子被高做种 1080p 挤出前 100
+		if cat == "tv" {
+			addQ(engBase, "212")
+		} else if cat == "movie" {
+			addQ(engBase, "211")
+		} else {
+			addQ(engBase, "212")
+			addQ(engBase, "211")
+		}
+	}
+	if len(queries) == 0 && engQuery != "" && !hasHan(engQuery) && hasLatinLetters(engQuery) {
+		addQ(engQuery, "200")
+	}
+	if len(queries) == 0 {
+		return nil, nil
+	}
+
+	var (
+		mu      sync.Mutex
+		items   []SearchResult
+		lastErr error
+		okAny   bool
+		wg      sync.WaitGroup
+	)
+	for _, spec := range queries {
+		spec := spec
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := fetchPirateBayOnce(ctx, hc, spec.q, spec.cat)
+			mu.Lock()
+			if err != nil {
+				lastErr = err
+			} else {
+				okAny = true
+				items = append(items, res...)
 			}
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+
+	// 若主查询全空，用英文片名 + cat=200 兜底一次
+	if len(items) == 0 && engQuery != "" && !hasHan(engQuery) && hasLatinLetters(engQuery) {
+		if retry, rErr := fetchPirateBayOnce(ctx, hc, engQuery, "200"); rErr == nil {
+			okAny = true
+			items = append(items, retry...)
+		} else if lastErr == nil {
+			lastErr = rErr
 		}
 	}
-	// 若带年份（如 "Harry Potter 2026"）仍 0 结果，再去掉年份兜底搜纯片名（如 "Harry Potter"）
 	if len(items) == 0 && engBase != "" && engBase != engQuery && !hasHan(engBase) && hasLatinLetters(engBase) {
 		if retry, rErr := fetchPirateBayOnce(ctx, hc, engBase, "200"); rErr == nil {
-			items = retry
+			okAny = true
+			items = append(items, retry...)
 		}
+	}
+	if !okAny && lastErr != nil {
+		return nil, lastErr
 	}
 	return items, nil
 }
@@ -1068,6 +1132,7 @@ func fetchPirateBayOnce(ctx context.Context, hc *http.Client, q, catCode string)
 		Size     string `json:"size"`
 		Status   string `json:"status"`
 		Added    string `json:"added"`
+		IMDB     string `json:"imdb"`
 	}
 	if err := json.Unmarshal(body, &raw); err != nil {
 		return nil, err
@@ -1102,6 +1167,7 @@ func fetchPirateBayOnce(ctx context.Context, hc *http.Client, q, catCode string)
 			Seeders:     seeds,
 			Tags:        tags,
 			PublishTime: pub,
+			IMDBID:      strings.TrimSpace(it.IMDB),
 		})
 	}
 	return out, nil
@@ -1388,10 +1454,23 @@ func rankAndDedupResults(raw []SearchResult, meta *MediaMeta) []SearchResult {
 		}
 		return out[i].SizeBytes > out[j].SizeBytes
 	})
-	if len(out) > 80 {
-		out = out[:80]
+	// 按来源分组配额均衡截断（每源保留前 40 条、总量上限 160），防止 PanSou 115/夸克结果数超过 80 条时把海盗湾/EZTV 全部挤掉
+	const maxPerSourceGroup = 40
+	const maxTotalResults = 160
+	groupCnt := map[string]int{}
+	balanced := make([]SearchResult, 0, len(out))
+	for _, r := range out {
+		sg := r.SourceGroup
+		if groupCnt[sg] >= maxPerSourceGroup {
+			continue
+		}
+		groupCnt[sg]++
+		balanced = append(balanced, r)
+		if len(balanced) >= maxTotalResults {
+			break
+		}
 	}
-	return out
+	return balanced
 }
 
 func enrichResult(r *SearchResult, meta *MediaMeta) {
@@ -1438,6 +1517,14 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 	}
 
 	if r.Kind != "115" && r.Kind != "quark" {
+		isVIP := false
+		for _, tg := range r.Tags {
+			if tg == "VIP认证" {
+				isVIP = true
+				pts += 12
+				break
+			}
+		}
 		switch {
 		case r.Seeders >= 100:
 			pts += 22
@@ -1445,14 +1532,9 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 			pts += 14
 		case r.Seeders >= 5:
 			pts += 7
-		case r.Seeders == 0 && (r.SourceGroup == "tpb" || r.SourceGroup == "eztv"):
+		case r.Seeders == 0 && !isVIP && (r.SourceGroup == "tpb" || r.SourceGroup == "eztv"):
+			// TPB 新发 4K VIP 种子（cat=212/211）经常被 apibay 报 0 做种但实际秒离，仅对非 VIP 0 做种降权
 			pts -= 15
-		}
-		for _, tg := range r.Tags {
-			if tg == "VIP认证" {
-				pts += 12
-				break
-			}
 		}
 	}
 
