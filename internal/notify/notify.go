@@ -246,13 +246,20 @@ func sendBark(ctx context.Context, hc *http.Client, rawEndpoint string, msg Mess
 	if err != nil {
 		return err
 	}
+	// 不传 Bark 顶层 url 字段：避免 iOS 点击通知时直接跳转浏览器，导致用户看不到 Bark 正文内容；
+	// 如消息显式附带了控制台链接，改为附在正文末尾，点进 Bark 看完内容后再按需点击链接。
+	bodyText := strings.TrimSpace(msg.Body)
+	if u := strings.TrimSpace(msg.URL); u != "" && !strings.Contains(bodyText, u) {
+		if bodyText != "" {
+			bodyText += "\n\n控制台：" + u
+		} else {
+			bodyText = u
+		}
+	}
 	payload := map[string]any{
 		"title": msg.Title,
-		"body":  msg.Body,
+		"body":  bodyText,
 		"group": msg.Group,
-	}
-	if msg.URL != "" {
-		payload["url"] = msg.URL
 	}
 	raw, _ := json.Marshal(payload)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))

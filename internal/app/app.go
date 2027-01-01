@@ -86,11 +86,22 @@ type App struct {
 	statusMu sync.Mutex
 	status   map[string]*TaskStatus
 
+	followBarkMu      sync.Mutex
+	followBarkPending []autoFollowBarkEntry
+	followBarkTimer   *time.Timer
+
 	ctx    context.Context
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 	closed bool
 }
+
+type autoFollowBarkEntry struct {
+	Title string
+	IsTV  bool
+}
+
+const autoFollowBarkBatchWindow = 15 * time.Second
 
 // New 加载配置并启动调度器。
 func New(cfgPath string, log *slog.Logger) (*App, error) {
@@ -1172,6 +1183,7 @@ func (a *App) Close() {
 	if a.tvboxMgr != nil {
 		a.tvboxMgr.Close()
 	}
+	a.stopAutoFollowBarkTimer()
 	a.cancel()
 	<-a.sched.Stop().Done()
 	a.wg.Wait()
@@ -1419,23 +1431,118 @@ func (a *App) OnIngestDone(ctx context.Context, item wishlist.WishItem) {
 		a.broadcast.RecordIngest(item)
 	}
 
-	// 自动追更产生的更新自动推送到管理员 Bark（个人实时提醒，不消耗 Server酱额度）
+	// 自动追更产生的更新自动推送到管理员 Bark（个人实时提醒，不消耗 Server酱额度）；
+	// 同一时间窗口（15 秒内）多条追更自动合并成 1 条通知，避免连弹多条刷屏。
 	isAutoUpdate := item.Source == "auto_follow" || (item.AutoFollow && item.FollowNewCnt > 0)
 	if !isAutoUpdate {
+		return
+	}
+	if !notify.HasAdminChannel(a.Config().Notify) {
+		return
+	}
+	a.enqueueAutoFollowBark(item)
+}
+
+func (a *App) stopAutoFollowBarkTimer() {
+	a.followBarkMu.Lock()
+	if a.followBarkTimer != nil {
+		a.followBarkTimer.Stop()
+		a.followBarkTimer = nil
+	}
+	a.followBarkPending = nil
+	a.followBarkMu.Unlock()
+}
+
+func (a *App) enqueueAutoFollowBark(item wishlist.WishItem) {
+	displayTitle := strings.TrimSpace(item.Title)
+	if displayTitle == "" {
+		displayTitle = "新影视资源"
+	}
+	shortTitle := displayTitle
+	if rs := []rune(shortTitle); len(rs) > 48 {
+		shortTitle = string(rs[:48]) + "…"
+	}
+	isTV := strings.Contains(strings.ToLower(item.TargetPath+" "+item.TargetLabel), "tv") ||
+		strings.Contains(item.TargetLabel, "剧") ||
+		strings.Contains(strings.ToLower(item.TargetPath), "reality")
+
+	a.followBarkMu.Lock()
+	defer a.followBarkMu.Unlock()
+
+	dup := false
+	for _, existing := range a.followBarkPending {
+		if existing.Title == shortTitle {
+			dup = true
+			break
+		}
+	}
+	if !dup {
+		a.followBarkPending = append(a.followBarkPending, autoFollowBarkEntry{
+			Title: shortTitle,
+			IsTV:  isTV,
+		})
+	}
+	if a.followBarkTimer != nil {
+		a.followBarkTimer.Stop()
+	}
+	a.followBarkTimer = time.AfterFunc(autoFollowBarkBatchWindow, a.flushAutoFollowBark)
+}
+
+func (a *App) flushAutoFollowBark() {
+	a.followBarkMu.Lock()
+	entries := a.followBarkPending
+	a.followBarkPending = nil
+	a.followBarkTimer = nil
+	a.followBarkMu.Unlock()
+
+	if len(entries) == 0 {
 		return
 	}
 	cfg := a.Config().Notify
 	if !notify.HasAdminChannel(cfg) {
 		return
 	}
-	msg, displayTitle := buildIngestNotifyMessage(item)
-	msg.Scope = notify.ScopeAdmin
-	msg.URL = cfg.PublicURL
+
+	var title, body string
+	if len(entries) == 1 {
+		e := entries[0]
+		if e.IsTV {
+			title = fmt.Sprintf("📺 剧集更新：《%s》", e.Title)
+		} else {
+			title = fmt.Sprintf("🎬 新片入库：《%s》", e.Title)
+		}
+		body = fmt.Sprintf("《%s》已入库 Emby，打开 Infuse / 爆米花即可观看", e.Title)
+	} else {
+		allTV := true
+		var lines []string
+		for _, e := range entries {
+			if !e.IsTV {
+				allTV = false
+			}
+			lines = append(lines, "• "+e.Title)
+		}
+		if allTV {
+			title = fmt.Sprintf("📺 追更上新：%d 项已入库 Emby", len(entries))
+		} else {
+			title = fmt.Sprintf("🎬 影视上新：%d 项已入库 Emby", len(entries))
+		}
+		body = strings.Join(lines, "\n") + "\n\n已入库 Emby，打开 Infuse / 爆米花即可观看"
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	msg := notify.Message{
+		Title: title,
+		Body:  body,
+		URL:   "", // 留空不自动跳转，方便直接在 Bark 内查看完整清单
+		Group: "OmniStrm-Ready",
+		Scope: notify.ScopeAdmin,
+	}
 	res := notify.Send(ctx, nil, cfg, msg)
 	if errStr := notify.FormatErrors(res); errStr != "" {
-		a.log.Warn("自动追更 Bark 提醒发送失败", "title", displayTitle, "err", errStr)
+		a.log.Warn("自动追更合并 Bark 提醒发送失败", "count", len(entries), "err", errStr)
 	} else {
-		a.log.Info("已发送自动追更 Bark 提醒", "title", displayTitle)
+		a.log.Info("已发送自动追更合并 Bark 提醒", "count", len(entries), "title", title)
 	}
 }
 

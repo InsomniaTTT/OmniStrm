@@ -55,8 +55,11 @@ func TestSendMultiChannel(t *testing.T) {
 	if len(res) != 3 || !AnyOK(res) || FormatErrors(res) != "" {
 		t.Fatalf("expected all 3 channels ok, got %+v", res)
 	}
-	if barkGot["url"] != cfg.PublicURL || barkGot["title"] != "测试标题" {
-		t.Fatalf("unexpected bark payload: %+v", barkGot)
+	if barkGot["url"] != nil || barkGot["title"] != "测试标题" {
+		t.Fatalf("unexpected bark payload (url should be omitted so iOS opens Bark viewer first): %+v", barkGot)
+	}
+	if bodyStr, _ := barkGot["body"].(string); !strings.Contains(bodyStr, cfg.PublicURL) {
+		t.Fatalf("expected bark body to retain console link, got: %q", bodyStr)
 	}
 	if wecomGot["msgtype"] != "markdown" {
 		t.Fatalf("unexpected wecom payload: %+v", wecomGot)
