@@ -145,15 +145,21 @@ func ResolveMediaMeta(ctx context.Context, hc *http.Client, rawQuery string) *Me
 }
 
 type doubanItem struct {
+	ID       string `json:"id"`
 	Title    string `json:"title"`
 	SubTitle string `json:"sub_title"`
 	Year     string `json:"year"`
 	Type     string `json:"type"`
 	Episode  string `json:"episode"`
 	Img      string `json:"img"`
+	URL      string `json:"url"`
 }
 
-func fetchDoubanSuggest(ctx context.Context, hc *http.Client, q, wantYear string) *doubanItem {
+func fetchDoubanSuggestList(ctx context.Context, hc *http.Client, q string) []doubanItem {
+	q = strings.TrimSpace(q)
+	if q == "" || hc == nil {
+		return nil
+	}
 	endpoint := "https://movie.douban.com/j/subject_suggest?q=" + url.QueryEscape(q)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -176,6 +182,20 @@ func fetchDoubanSuggest(ctx context.Context, hc *http.Client, q, wantYear string
 	}
 	var items []doubanItem
 	if err := json.Unmarshal(body, &items); err != nil || len(items) == 0 {
+		return nil
+	}
+	out := make([]doubanItem, 0, len(items))
+	for _, it := range items {
+		if it.Type == "movie" || it.Type == "tv" || it.ID != "" {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+func fetchDoubanSuggest(ctx context.Context, hc *http.Client, q, wantYear string) *doubanItem {
+	items := fetchDoubanSuggestList(ctx, hc, q)
+	if len(items) == 0 {
 		return nil
 	}
 	// 若用户带了年份（如 "harrypotter2026"、"后会有期2026"），优先选同年份的影视条目

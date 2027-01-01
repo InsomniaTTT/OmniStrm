@@ -52,6 +52,8 @@ type SearchResult struct {
 	PosterURL     string   `json:"poster_url,omitempty"`
 	IMDBID        string   `json:"imdb_id,omitempty"`
 	ExistingLocal []string `json:"existing_local,omitempty"`
+	GroupKey      string   `json:"group_key,omitempty"`  // 后端实体归桶键：db:<id> | col:<series> | t:<norm> | misc:other
+	GroupKind     string   `json:"group_kind,omitempty"` // "" | "collection" | "other"
 }
 
 // SearchResponse 封装完整的多源搜种结果、元数据与各源状态摘要。
@@ -277,8 +279,205 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 	}
 }
 
-// enrichSearchResultsWithMetaAndDouban 为搜索结果逐条提取规范片名与年份，并用持久化豆瓣缓存 + 限时并发查豆瓣
-// 补齐海报、豆瓣评分与统一中文译名，使同一部电影/剧集的中英文多源资源在前端海报墙中自动合并为一张卡片。
+var (
+	reCollectionPack = regexp.MustCompile(`(?i)(?:系列合集|系列全|系列[\(（]全|电影合集|合集|打包|全\s*[2-9一二三四五六七八九十两]\d?\s*部|[二三四五六七八九十]部全集|[1一]\s*[-~至到]\s*[2-9]\d?\s*部|\b1\s*[-~]\s*[2-9]\b|[三四五六七八]部曲|\b(?:complete|full)\s+(?:collection|series|saga|box\s*set)\b|\b(?:8|7|6|5|4|3)\s*[-]?\s*(?:film|movie)\s*(?:collection|pack)?\b|\btrilogy\b|\bquadrilogy\b|\banthology\b|\bcollection\b|\bbox\s*set\b)`)
+	reSeriesCoreCut  = regexp.MustCompile(`(?:与|之|：|:|\(|（|第[一二三四五六七八九十\d]+[部季])`)
+)
+
+// extractSeriesCoreName 从标准译名中提取系列主名（如 "哈利·波特与魔法石" -> "哈利·波特"，"沙丘2" -> "沙丘"）。
+func extractSeriesCoreName(title string) string {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return ""
+	}
+	if loc := reSeriesCoreCut.FindStringIndex(s); loc != nil && loc[0] >= 6 { // 至少 2 个汉字
+		s = strings.TrimSpace(s[:loc[0]])
+	}
+	return strings.Trim(s, "·-—:： ")
+}
+
+// isCollectionResource 判断单条资源是否属于「多部电影/系列打包合集」（而非单部影片或单季剧集）。
+func isCollectionResource(rawTitle string) bool {
+	return reCollectionPack.MatchString(rawTitle)
+}
+
+// splitSubtitleTokens 提取电影副标题中的强区分词（例如 "哈利·波特与魔法石" -> ["魔法石"]，"Harry Potter and the Chamber of Secrets" -> ["chamber", "secrets"]），
+// 并把美英常见异译词归一（Sorcerer <-> Philosopher）。
+func splitSubtitleTokens(title, coreNorm string) []string {
+	low := strings.ToLower(strings.TrimSpace(title))
+	low = strings.ReplaceAll(low, "sorcerer's", "philosopher")
+	low = strings.ReplaceAll(low, "sorcerers", "philosopher")
+	low = strings.ReplaceAll(low, "sorcerer", "philosopher")
+	low = strings.ReplaceAll(low, "philosopher's", "philosopher")
+	low = strings.ReplaceAll(low, "philosophers", "philosopher")
+
+	var out []string
+	seen := map[string]bool{}
+	add := func(tok string) {
+		tok = strings.TrimSpace(tok)
+		if tok == "" || seen[tok] {
+			return
+		}
+		seen[tok] = true
+		out = append(out, tok)
+	}
+
+	// 1. 中文副标题（剥离系列主名后剩下的强特征汉字词）
+	if hasHan(low) {
+		norm := normalizeForLocalMatch(low)
+		if coreNorm != "" && strings.HasPrefix(norm, coreNorm) {
+			rest := strings.TrimPrefix(norm, coreNorm)
+			rest = strings.TrimPrefix(rest, "与")
+			rest = strings.TrimPrefix(rest, "之")
+			if len([]rune(rest)) >= 2 {
+				add(rest)
+			}
+		}
+		// 上/下部标记（如 死亡圣器上 / 死亡圣器下）
+		if strings.Contains(low, "上") || strings.Contains(low, "part 1") || strings.Contains(low, "part.1") || strings.Contains(low, "pt1") {
+			add("__part1__")
+		}
+		if strings.Contains(low, "下") || strings.Contains(low, "part 2") || strings.Contains(low, "part.2") || strings.Contains(low, "pt2") {
+			add("__part2__")
+		}
+	} else {
+		if strings.Contains(low, "part 1") || strings.Contains(low, "part.1") || strings.Contains(low, "part i") {
+			add("__part1__")
+		}
+		if strings.Contains(low, "part 2") || strings.Contains(low, "part.2") || strings.Contains(low, "part ii") {
+			add("__part2__")
+		}
+	}
+
+	// 2. 英文区分实词（忽略冠词介词与常见技术词）
+	stop := map[string]bool{
+		"the": true, "and": true, "of": true, "in": true, "to": true, "a": true, "an": true, "for": true,
+		"with": true, "on": true, "at": true, "by": true, "part": true, "movie": true, "film": true,
+		"2160p": true, "1080p": true, "720p": true, "uhd": true, "hdr": true, "hdr10": true, "web": true,
+		"webrip": true, "bluray": true, "remux": true, "x265": true, "x264": true, "hevc": true, "h265": true,
+		"atmos": true, "ddp5": true, "aac": true, "mkv": true, "mp4": true, "extended": true, "cut": true,
+		"multi": true, "dual": true, "audio": true, "sub": true, "subs": true, "complete": true,
+	}
+	for _, w := range reAlpha.FindAllString(low, -1) {
+		if len(w) < 4 || stop[w] {
+			continue
+		}
+		// 跳过纯年份和系列主名英文词本身
+		if w[0] >= '0' && w[0] <= '9' {
+			continue
+		}
+		if coreNorm != "" && strings.Contains(coreNorm, w) {
+			continue
+		}
+		add(w)
+	}
+	return out
+}
+
+type searchSkeletonEntity struct {
+	DoubanID   string
+	Title      string
+	SubTitle   string
+	Year       string
+	PosterURL  string
+	Rating     float64
+	Votes      int
+	URL        string
+	IsTV       bool
+	NormTitle  string
+	NormSub    string
+	SubTokens  []string
+}
+
+// matchSkeletonEntity 把单条搜索结果精准归桶到最匹配的豆瓣标准影视卡（实体优先匹配）。
+// 返回命中的候选卡片；若所有候选卡片都存在年份冲突或副标题冲突，则返回 nil。
+func matchSkeletonEntity(rawTitle, extractedTitle, extractedYear, coreCNNorm, coreEngNorm string, skel []searchSkeletonEntity) *searchSkeletonEntity {
+	if len(skel) == 0 {
+		return nil
+	}
+	rawNorm := normalizeForLocalMatch(rawTitle)
+	extNorm := normalizeForLocalMatch(extractedTitle)
+	rawTokens := map[string]bool{}
+	for _, tk := range splitSubtitleTokens(rawTitle, coreCNNorm) {
+		rawTokens[tk] = true
+	}
+	for _, tk := range splitSubtitleTokens(rawTitle, coreEngNorm) {
+		rawTokens[tk] = true
+	}
+
+	var best *searchSkeletonEntity
+	bestScore := 0
+
+	for i := range skel {
+		c := &skel[i]
+		score := 0
+
+		// 1. 年份强约束：若资源标题和候选卡片都明确带年份且不相等（允许 ±1 年误差除外：同一系列不同部往往差 1 年，因此必须精确匹配！）
+		if extractedYear != "" && c.Year != "" {
+			if extractedYear == c.Year {
+				score += 45
+			} else {
+				continue // 明确不同年份，绝不错误合并（如 2001 影版 vs 2026 剧版、2001 魔法石 vs 2002 密室）
+			}
+		}
+
+		// 2. 上下部冲突保护（死亡圣器上 vs 下）
+		candHasP1, candHasP2 := false, false
+		for _, tk := range c.SubTokens {
+			if tk == "__part1__" {
+				candHasP1 = true
+			}
+			if tk == "__part2__" {
+				candHasP2 = true
+			}
+		}
+		if (candHasP1 && rawTokens["__part2__"] && !rawTokens["__part1__"]) ||
+			(candHasP2 && rawTokens["__part1__"] && !rawTokens["__part2__"]) {
+			continue
+		}
+
+		// 3. 副标题 / 强区分词匹配（如 "密室"/"chamber"、"魔法石"/"philosopher"/"sorcerer"）
+		subHit := 0
+		for _, tk := range c.SubTokens {
+			if tk == "__part1__" || tk == "__part2__" {
+				if rawTokens[tk] {
+					subHit++
+					score += 35
+				}
+				continue
+			}
+			if rawTokens[tk] || (len([]rune(tk)) >= 2 && strings.Contains(rawNorm, tk)) {
+				subHit++
+				score += 55
+			}
+		}
+
+		// 4. 完整中/英文片名命中
+		if c.NormTitle != "" && (extNorm == c.NormTitle || strings.Contains(rawNorm, c.NormTitle)) {
+			score += 50
+		}
+		if c.NormSub != "" && len(c.NormSub) >= 6 && (extNorm == c.NormSub || strings.Contains(rawNorm, c.NormSub)) {
+			score += 50
+		}
+
+		// 5. 若资源是剧集格式（S01E01 / 全8集）则偏好剧版候选
+		if c.IsTV && reTVOrNonMovie.MatchString(rawTitle) {
+			score += 25
+		}
+
+		// 防止仅靠年份（45 分）或仅靠主系列名误判：至少需要 >= 50 分（或 年份+副标题/完整名）
+		if score >= 50 && (subHit > 0 || score >= 85 || len(skel) == 1) {
+			if score > bestScore {
+				bestScore = score
+				best = c
+			}
+		}
+	}
+	return best
+}
+
+// enrichSearchResultsWithMetaAndDouban 采用「先立豆瓣标准影视骨架 → 系列合集单独成卡 → 单部资源精准归桶 → 剩余补查与杂项收尾」
+// 四步归类，彻底解决多源脏标题导致的错合与碎卡刷屏问题。
 func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, results []SearchResult, meta *MediaMeta, cache *doubanRatingCache, tasks []config.TaskConfig) {
 	if len(results) == 0 {
 		return
@@ -290,139 +489,266 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 		doubanMobileBase = "https://m.douban.com"
 	)
 
-	metaTitleNorm := ""
-	metaOrigNorm := ""
+	// 推导系列核心名（如 "哈利·波特与魔法石" -> "哈利·波特"）与用户搜索年份提示
+	hintYear := ""
+	baseQ := ""
+	coreCN := ""
+	coreEng := ""
 	if meta != nil {
-		metaTitleNorm = normalizeForLocalMatch(meta.Title)
-		metaOrigNorm = normalizeForLocalMatch(meta.OriginalTitle)
+		baseQ, hintYear = SplitQueryAndYear(meta.Query)
+		coreCN = extractSeriesCoreName(meta.Title)
+		if coreCN == "" {
+			coreCN = baseQ
+		}
+		coreEng = meta.OriginalTitle
+	}
+	coreCNNorm := normalizeForLocalMatch(coreCN)
+	coreEngNorm := normalizeForLocalMatch(coreEng)
+
+	// Step 1: 从豆瓣联想一次性拉取该搜索词对应的真实影视骨架（如搜 HarryPotter2026 -> 哈利波特全系列多部 + 2026 剧版）
+	var skel []searchSkeletonEntity
+	skelByID := map[string]int{}
+	addDoubanItem := func(it doubanItem) {
+		id := strings.TrimSpace(it.ID)
+		if id == "" {
+			return
+		}
+		if _, exists := skelByID[id]; exists {
+			return
+		}
+		sub := cleanSubTitle(it.SubTitle)
+		var toks []string
+		toks = append(toks, splitSubtitleTokens(it.Title, coreCNNorm)...)
+		toks = append(toks, splitSubtitleTokens(sub, coreEngNorm)...)
+		e := searchSkeletonEntity{
+			DoubanID:  id,
+			Title:     strings.TrimSpace(it.Title),
+			SubTitle:  sub,
+			Year:      strings.TrimSpace(it.Year),
+			PosterURL: strings.TrimSpace(it.Img),
+			URL:       fmt.Sprintf("https://movie.douban.com/subject/%s/", id),
+			IsTV:      it.Type == "tv" || strings.TrimSpace(it.Episode) != "",
+			NormTitle: normalizeForLocalMatch(it.Title),
+			NormSub:   normalizeForLocalMatch(sub),
+			SubTokens: toks,
+		}
+		skelByID[id] = len(skel)
+		skel = append(skel, e)
 	}
 
-	type lookupKey struct {
+	if hc != nil {
+		sCtx, sCancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		var skelQueries []string
+		if coreCN != "" && hasHan(coreCN) {
+			skelQueries = append(skelQueries, strings.ReplaceAll(coreCN, "·", ""))
+		}
+		if baseQ != "" && !strings.EqualFold(baseQ, strings.ReplaceAll(coreCN, "·", "")) {
+			skelQueries = append(skelQueries, baseQ)
+		}
+		var skelMu sync.Mutex
+		var skelWG sync.WaitGroup
+		for _, sq := range skelQueries {
+			sq := sq
+			skelWG.Add(1)
+			go func() {
+				defer skelWG.Done()
+				list := fetchDoubanSuggestList(sCtx, hc, sq)
+				skelMu.Lock()
+				for _, it := range list {
+					addDoubanItem(it)
+				}
+				skelMu.Unlock()
+			}()
+		}
+		skelWG.Wait()
+		sCancel()
+	}
+
+	// 并发补齐骨架中前 8 张标准卡的豆瓣评分（优先命中持久化缓存，0ms）
+	type ratingJob struct {
+		idx   int
 		key   string
 		title string
 		year  string
 	}
-	cacheMap := map[string]doubanInfo{}
-	var pending []lookupKey
-	seenPending := map[string]bool{}
+	var rJobs []ratingJob
+	for i := range skel {
+		ck := skel[i].NormTitle + "|" + skel[i].Year
+		if info, hit := cache.get(ck, now); hit && info.ID != "" {
+			if info.Rating > 0 {
+				skel[i].Rating = info.Rating
+				skel[i].Votes = info.Votes
+			}
+			if skel[i].PosterURL == "" && info.PosterURL != "" {
+				skel[i].PosterURL = info.PosterURL
+			}
+			continue
+		}
+		if len(rJobs) < 8 {
+			rJobs = append(rJobs, ratingJob{idx: i, key: ck, title: skel[i].Title, year: skel[i].Year})
+		}
+	}
+	if len(rJobs) > 0 && hc != nil {
+		dCtx, cancel := context.WithTimeout(ctx, 3500*time.Millisecond)
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		for _, jb := range rJobs {
+			jb := jb
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				jCtx, jCancel := context.WithTimeout(dCtx, 3000*time.Millisecond)
+				info, ok := lookupDoubanMovie(jCtx, hc, doubanWebBase, doubanBase, doubanMobileBase, jb.title, "", jb.year, now)
+				jCancel()
+				if ok && info.ID != "" {
+					if cache != nil {
+						cache.set(jb.key, info)
+					}
+					mu.Lock()
+					if info.Rating > 0 {
+						skel[jb.idx].Rating = info.Rating
+						skel[jb.idx].Votes = info.Votes
+					}
+					if skel[jb.idx].PosterURL == "" && info.PosterURL != "" {
+						skel[jb.idx].PosterURL = info.PosterURL
+					}
+					mu.Unlock()
+				}
+			}()
+		}
+		wg.Wait()
+		cancel()
+	}
 
-	// 先查一次主搜索词本身的豆瓣评分（供同片兜底复用）
-	var primaryInfo doubanInfo
-	if meta != nil && strings.TrimSpace(meta.Title) != "" {
-		pk := normalizeForLocalMatch(meta.Title) + "|" + strings.TrimSpace(meta.Year)
-		if info, hit := cache.get(pk, now); hit {
-			primaryInfo = info
-			cacheMap[pk] = info
-		} else {
-			pending = append(pending, lookupKey{key: pk, title: meta.Title, year: meta.Year})
-			seenPending[pk] = true
+	// 挑选系列封面兜底（优先骨架中第一张有海报的）
+	fallbackPoster := ""
+	if meta != nil && meta.PosterURL != "" {
+		fallbackPoster = meta.PosterURL
+	}
+	for _, c := range skel {
+		if fallbackPoster == "" && c.PosterURL != "" {
+			fallbackPoster = c.PosterURL
+			break
 		}
 	}
 
-	// 1. 提取每条结果的片名与年份，并汇总待查豆瓣的唯一片名
-	for i := range results {
-		mt, yr := extractMovieTitleAndYear(results[i].Title)
-		if mt == "" && meta != nil {
-			mt = meta.Title
+	// 确定默认主卡（当某条资源标题极简如 "后会友期 4K" 或 "Harry Potter 2026" 时可安全兜底）
+	var primarySkel *searchSkeletonEntity
+	for i := range skel {
+		if hintYear != "" && skel[i].Year == hintYear {
+			primarySkel = &skel[i]
+			break
 		}
-		if yr == "" && meta != nil && metaTitleNorm != "" && normalizeForLocalMatch(mt) == metaTitleNorm {
-			yr = meta.Year
-		}
-		results[i].MovieTitle = mt
-		results[i].Year = yr
+	}
+	if primarySkel == nil && len(skel) == 1 {
+		primarySkel = &skel[0]
+	}
 
+	// Step 2 & 3: 逐条归桶（合集优先独立成卡 -> 豆瓣骨架精准匹配 -> 剩余独立片名限时补查豆瓣）
+	type extraLookup struct {
+		key   string
+		title string
+		year  string
+	}
+	extraCache := map[string]doubanInfo{}
+	var extraJobs []extraLookup
+	seenExtra := map[string]bool{}
+	unmatchedIdx := make([]int, 0)
+
+	collectionTitle := coreCN
+	if collectionTitle == "" && meta != nil {
+		collectionTitle = meta.Title
+	}
+	if collectionTitle == "" {
+		collectionTitle = "系列"
+	}
+	colKey := "col:" + normalizeForLocalMatch(collectionTitle)
+
+	for i := range results {
+		r := &results[i]
+		mt, yr := extractMovieTitleAndYear(r.Title)
+		r.MovieTitle = mt
+		r.Year = yr
+
+		// A. 多部系列合集打包资源 -> 单独合并成 1 张「系列合集」卡片，绝不污染单部电影
+		if isCollectionResource(r.Title) {
+			r.GroupKey = colKey
+			r.GroupKind = "collection"
+			r.MovieTitle = collectionTitle + " · 系列合集"
+			r.Year = ""
+			if r.PosterURL == "" {
+				r.PosterURL = fallbackPoster
+			}
+			continue
+		}
+
+		// B. 优先匹配豆瓣标准影视骨架
+		if hit := matchSkeletonEntity(r.Title, mt, yr, coreCNNorm, coreEngNorm, skel); hit != nil {
+			r.DoubanID = hit.DoubanID
+			r.DoubanRating = hit.Rating
+			r.DoubanVotes = hit.Votes
+			r.DoubanURL = hit.URL
+			r.PosterURL = hit.PosterURL
+			r.MovieTitle = hit.Title
+			r.OriginalTitle = hit.SubTitle
+			r.Year = hit.Year
+			r.GroupKey = "db:" + hit.DoubanID
+			continue
+		}
+
+		// C. 未命中前几张骨架的条目，记录下来做二次豆瓣补查（如系列第 3/5/6/7 部等）
+		unmatchedIdx = append(unmatchedIdx, i)
 		norm := normalizeForLocalMatch(mt)
 		if norm == "" {
 			continue
 		}
 		ck := norm + "|" + yr
-		if _, ok := cacheMap[ck]; ok {
+		if info, hit := cache.get(ck, now); hit && info.ID != "" {
+			extraCache[ck] = info
 			continue
 		}
-		if info, hit := cache.get(ck, now); hit {
-			cacheMap[ck] = info
-			continue
-		}
-		if !seenPending[ck] && len(pending) < 14 {
-			seenPending[ck] = true
-			pending = append(pending, lookupKey{key: ck, title: mt, year: yr})
+		if !seenExtra[ck] && len(extraJobs) < 8 {
+			seenExtra[ck] = true
+			extraJobs = append(extraJobs, extraLookup{key: ck, title: mt, year: yr})
 		}
 	}
 
-	// 2. 限时并发补齐未命中缓存的豆瓣海报与评分（上限 4.5s，绝不拖慢搜索响应）
-	if len(pending) > 0 && hc != nil {
-		dCtx, cancel := context.WithTimeout(ctx, 4500*time.Millisecond)
-		defer cancel()
-		jobCh := make(chan lookupKey, len(pending))
-		for _, p := range pending {
-			jobCh <- p
-		}
-		close(jobCh)
-
-		var mu sync.Mutex
+	// 并发补查剩余独立影片（如哈利波特第 3/5/6/7 部，限时 3s）
+	if len(extraJobs) > 0 && hc != nil {
+		eCtx, eCancel := context.WithTimeout(ctx, 3000*time.Millisecond)
 		var wg sync.WaitGroup
-		workers := 5
-		if len(pending) < workers {
-			workers = len(pending)
-		}
-		for w := 0; w < workers; w++ {
+		var mu sync.Mutex
+		for _, jb := range extraJobs {
+			jb := jb
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				for job := range jobCh {
-					if dCtx.Err() != nil {
-						return
+				jCtx, jCancel := context.WithTimeout(eCtx, 2500*time.Millisecond)
+				info, ok := lookupDoubanMovie(jCtx, hc, doubanWebBase, doubanBase, doubanMobileBase, jb.title, "", jb.year, now)
+				jCancel()
+				if ok && info.ID != "" {
+					if cache != nil {
+						cache.set(jb.key, info)
 					}
-					jCtx, jCancel := context.WithTimeout(dCtx, 3500*time.Millisecond)
-					info, ok := lookupDoubanMovie(jCtx, hc, doubanWebBase, doubanBase, doubanMobileBase, job.title, "", job.year, now)
-					jCancel()
-					if ok && info.ID != "" {
-						if cache != nil {
-							cache.set(job.key, info)
-						}
-						mu.Lock()
-						cacheMap[job.key] = info
-						mu.Unlock()
-					}
+					mu.Lock()
+					extraCache[jb.key] = info
+					mu.Unlock()
 				}
 			}()
 		}
 		wg.Wait()
-		if cache != nil {
-			cache.save()
-		}
+		eCancel()
+	}
+	if cache != nil {
+		cache.save()
 	}
 
-	if meta != nil && primaryInfo.ID == "" && strings.TrimSpace(meta.Title) != "" {
-		pk := normalizeForLocalMatch(meta.Title) + "|" + strings.TrimSpace(meta.Year)
-		if info, ok := cacheMap[pk]; ok && info.ID != "" {
-			primaryInfo = info
-		}
-	}
-
-	localIndex := buildLocalLibraryIndex(tasks)
-
-	// 3. 回填豆瓣信息与本地查重标记
-	for i := range results {
-		r := &results[i]
+	// Step 4: 为二次补查命中的条目回填豆瓣卡片；其余零散无豆瓣条目按规则合并或归入末尾「其他相关资源」
+	for _, idx := range unmatchedIdx {
+		r := &results[idx]
 		norm := normalizeForLocalMatch(r.MovieTitle)
 		ck := norm + "|" + r.Year
-		info, hasInfo := cacheMap[ck]
-		if (!hasInfo || info.ID == "") && r.Year != "" {
-			if info2, ok2 := cacheMap[norm+"|"]; ok2 && info2.ID != "" {
-				info = info2
-				hasInfo = true
-			}
-		}
-		// 如果该条目与主搜索元数据完全同片（中/英文名一致且年份不冲突），复用主搜索词的豆瓣评分/海报/IMDB
-		sameAsMeta := meta != nil && ((metaTitleNorm != "" && norm == metaTitleNorm) || (metaOrigNorm != "" && norm == metaOrigNorm)) &&
-			(r.Year == "" || meta.Year == "" || r.Year == meta.Year)
-		if (!hasInfo || info.ID == "") && sameAsMeta && primaryInfo.ID != "" {
-			info = primaryInfo
-			hasInfo = true
-		}
-
-		if hasInfo && info.ID != "" {
+		if info, ok := extraCache[ck]; ok && info.ID != "" {
 			r.DoubanID = info.ID
 			r.DoubanRating = info.Rating
 			r.DoubanVotes = info.Votes
@@ -431,28 +757,47 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 				r.PosterURL = info.PosterURL
 			}
 			if info.Title != "" && hasHan(info.Title) {
-				if !hasHan(r.MovieTitle) {
-					r.OriginalTitle = r.MovieTitle
-				}
 				r.MovieTitle = info.Title
 			}
 			if r.Year == "" && info.Year != "" {
 				r.Year = info.Year
 			}
+			r.GroupKey = "db:" + info.ID
+			continue
 		}
-		if sameAsMeta && meta != nil {
-			if r.PosterURL == "" && meta.PosterURL != "" {
-				r.PosterURL = meta.PosterURL
-			}
-			if r.IMDBID == "" && meta.IMDBID != "" {
-				r.IMDBID = meta.IMDBID
-			}
-			if r.OriginalTitle == "" && meta.OriginalTitle != "" {
-				r.OriginalTitle = meta.OriginalTitle
-			}
-			if r.Year == "" && meta.Year != "" {
-				r.Year = meta.Year
-			}
+
+		// 若该条目与主卡完全同名（且无年份冲突），并入主卡（解决 "后会友期 4K" 缺年份被拆开的问题）
+		if primarySkel != nil && (norm == primarySkel.NormTitle || norm == coreCNNorm || (coreEngNorm != "" && norm == coreEngNorm)) &&
+			(r.Year == "" || primarySkel.Year == "" || r.Year == primarySkel.Year) {
+			r.DoubanID = primarySkel.DoubanID
+			r.DoubanRating = primarySkel.Rating
+			r.DoubanVotes = primarySkel.Votes
+			r.DoubanURL = primarySkel.URL
+			r.PosterURL = primarySkel.PosterURL
+			r.MovieTitle = primarySkel.Title
+			r.OriginalTitle = primarySkel.SubTitle
+			r.Year = primarySkel.Year
+			r.GroupKey = "db:" + primarySkel.DoubanID
+			continue
+		}
+
+		// 其余无法对齐到任何豆瓣影视卡的杂项/衍生/碎片条目 -> 统一归入末尾「其他相关资源」，避免满屏无海报碎卡
+		if len(skel) > 0 {
+			r.GroupKey = "misc:other"
+			r.GroupKind = "other"
+			r.MovieTitle = "其他相关资源"
+			r.Year = ""
+		} else if norm != "" {
+			r.GroupKey = "t:" + norm
+		}
+	}
+
+	// 回填本地媒体库查重标记
+	localIndex := buildLocalLibraryIndex(tasks)
+	for i := range results {
+		r := &results[i]
+		if r.GroupKind == "other" || r.GroupKind == "collection" {
+			continue
 		}
 		if r.MovieTitle == "" {
 			r.MovieTitle = r.Title

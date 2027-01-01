@@ -938,17 +938,86 @@
     const visible = wishSourceFilter === 'all' ? results : results.filter(r => r.source_group === wishSourceFilter);
     $('wish-results-wrap').classList.remove('hidden');
 
+    document.querySelectorAll('#wish-view-toggle .pill').forEach(p => {
+      p.classList.toggle('active', p.dataset.wview === wishViewMode);
+    });
+
     const box = $('wish-results-list');
     if (!visible.length) {
       wishSearchGroups = [];
+      box.className = 'r4k-grid';
       $('wish-result-summary').textContent = '当前分类下暂无结果';
       box.innerHTML = '<div class="logs-empty" style="grid-column:1/-1">该分类下暂无结果，可切换「全部」或通过「直贴链接」提交。</div>';
       return;
     }
 
+    if (wishViewMode === 'list') {
+      wishSearchGroups = [];
+      box.className = 'wish-results-list';
+      $('wish-result-summary').textContent = `列表视图：显示 ${visible.length} 条原始资源（已过滤枪版，优先画质与秒存）`;
+      const mediaHint = meta?.media_type || $('wish-cat')?.value || 'all';
+      box.innerHTML = visible.map(r => {
+        const is115 = r.kind === '115';
+        const isQuark = r.kind === 'quark';
+        const isInstant = is115 || isQuark;
+        const actionLabel = isQuark ? '秒存夸克' : (is115 ? '秒存 115' : '离线 115');
+        const specBits = [];
+        if (r.quality) specBits.push(r.quality);
+        if (r.size_text) specBits.push(r.size_text);
+        if (r.seeders > 0) specBits.push(`做种 ${r.seeders}`);
+        for (const tg of (r.tags || [])) {
+          if (tg === '115 0秒秒存' || tg === '夸克 302秒存') continue;
+          specBits.push(tg);
+          if (specBits.length >= 5) break;
+        }
+        if (r.publish_time) specBits.push(r.publish_time.slice(5));
+        return `<div class="wish-res-item ${isInstant ? 'is-115' : ''}">
+          <div class="wish-res-main">
+            <div class="wish-res-title">${esc(r.title)}</div>
+            <div class="r4k-spec-line">
+              <span class="r4k-src-tag ${esc(r.source_group)}">${esc(r.source)}</span>
+              ${specBits.length ? `<span>${esc(specBits.join(' · '))}</span>` : ''}
+            </div>
+          </div>
+          <div class="wish-res-actions">
+            ${buildItemTargetSelectHTML(r.kind, mediaHint)}
+            <button type="button" class="btn ${isInstant ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
+            <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制链接">复制</button>
+          </div>
+        </div>`;
+      }).join('');
+      return;
+    }
+
+    box.className = 'r4k-grid';
     const groups = groupMovieResources(visible);
+    const wantYear = String(meta?.year || '').trim();
+    groups.sort((a, b) => {
+      // 1. 「其他相关资源」始终放最后
+      const aOther = a.group_kind === 'other' ? 1 : 0;
+      const bOther = b.group_kind === 'other' ? 1 : 0;
+      if (aOther !== bOther) return aOther - bOther;
+      // 2. 若用户带了年份（如 HarryPotter2026），精确匹配该年份的卡片置顶
+      if (wantYear) {
+        const aY = a.year === wantYear ? 1 : 0;
+        const bY = b.year === wantYear ? 1 : 0;
+        if (bY !== aY) return bY - aY;
+      }
+      // 3. 「系列合集」紧随主命中卡靠前显示
+      const aCol = a.group_kind === 'collection' ? 1 : 0;
+      const bCol = b.group_kind === 'collection' ? 1 : 0;
+      if (bCol !== aCol) return bCol - aCol;
+      // 4. 有豆瓣海报/评分的标准卡片优先于零散卡片
+      const aDb = a.douban_id ? 1 : 0;
+      const bDb = b.douban_id ? 1 : 0;
+      if (bDb !== aDb) return bDb - aDb;
+      // 5. 资源数多者靠前，其次最高综合分 / 豆瓣评分
+      if (b.resources.length !== a.resources.length) return b.resources.length - a.resources.length;
+      if (b.max_score !== a.max_score) return b.max_score - a.max_score;
+      return b.douban_rating - a.douban_rating;
+    });
     wishSearchGroups = groups;
-    $('wish-result-summary').textContent = `共 ${groups.length} 部影视（${visible.length} 个资源，已合并同名条目，点击海报或按钮选择具体版本入库）`;
+    $('wish-result-summary').textContent = `共归类为 ${groups.length} 张卡片（含 ${visible.length} 个资源，点击海报或按钮选择具体版本入库）`;
     box.innerHTML = renderPosterWallCards(groups, 'data-wish-open');
   }
 
@@ -1046,6 +1115,7 @@
 
   let recent4kGroups = [];
   let wishSearchGroups = [];
+  let wishViewMode = 'poster';
   let activeR4KGroup = null;
 
   const SHORT_SRC_LABEL = {
@@ -1070,25 +1140,36 @@
 
   function groupMovieResources(items) {
     const groups = [];
+    const byExplicit = new Map();
     const byDouban = new Map();
     const byImdb = new Map();
     const byTitle = new Map();
+    const byTitleNoYear = new Map();
 
     for (const it of items) {
+      const explicitKey = String(it.group_key || '').trim();
       const dbId = String(it.douban_id || '').trim();
       const imdbId = String(it.imdb_id || '').trim().toLowerCase();
       const titleKey = normTitleStr(it.movie_title || it.title, it.year);
+      const titleOnly = normTitleStr(it.movie_title || it.title, '');
       const origKey = it.original_title ? normTitleStr(it.original_title, it.year) : '';
 
-      let g = (dbId && byDouban.get(dbId))
-        || (imdbId && byImdb.get(imdbId))
-        || (titleKey && byTitle.get(titleKey))
-        || (origKey && byTitle.get(origKey))
-        || null;
+      let g = null;
+      if (explicitKey) {
+        g = byExplicit.get(explicitKey) || null;
+      } else {
+        g = (dbId && byDouban.get(dbId))
+          || (imdbId && byImdb.get(imdbId))
+          || (titleKey && byTitle.get(titleKey))
+          || (origKey && byTitle.get(origKey))
+          || (!it.year && titleOnly && byTitleNoYear.get(titleOnly))
+          || null;
+      }
 
       if (!g) {
         g = {
-          key: dbId ? `db:${dbId}` : (imdbId ? `imdb:${imdbId}` : `t:${titleKey || it.id}`),
+          key: explicitKey || (dbId ? `db:${dbId}` : (imdbId ? `imdb:${imdbId}` : `t:${titleKey || it.id}`)),
+          group_kind: it.group_kind || '',
           movie_title: it.movie_title || it.title,
           original_title: it.original_title || '',
           year: it.year || '',
@@ -1113,10 +1194,15 @@
         groups.push(g);
       }
 
-      if (dbId && !byDouban.has(dbId)) byDouban.set(dbId, g);
-      if (imdbId && !byImdb.has(imdbId)) byImdb.set(imdbId, g);
-      if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, g);
-      if (origKey && !byTitle.has(origKey)) byTitle.set(origKey, g);
+      if (explicitKey) {
+        byExplicit.set(explicitKey, g);
+      } else {
+        if (dbId && !byDouban.has(dbId)) byDouban.set(dbId, g);
+        if (imdbId && !byImdb.has(imdbId)) byImdb.set(imdbId, g);
+        if (titleKey && !byTitle.has(titleKey)) byTitle.set(titleKey, g);
+        if (origKey && !byTitle.has(origKey)) byTitle.set(origKey, g);
+        if (titleOnly && !byTitleNoYear.has(titleOnly)) byTitleNoYear.set(titleOnly, g);
+      }
 
       g.resources.push(it);
       if (!g.poster_url && it.poster_url) g.poster_url = it.poster_url;
@@ -1181,7 +1267,9 @@
         ? (g.douban_url
           ? `<a class="r4k-rating-pill ${rCls}" href="${esc(g.douban_url)}" target="_blank" rel="noopener noreferrer" title="${esc(votesTip)}" onclick="event.stopPropagation()">★ ${rating.toFixed(1)}</a>`
           : `<span class="r4k-rating-pill ${rCls}" title="${esc(votesTip)}">★ ${rating.toFixed(1)}</span>`)
-        : '';
+        : (g.group_kind === 'collection'
+          ? `<span class="r4k-rating-pill high">📦 合集</span>`
+          : (g.group_kind === 'other' ? `<span class="r4k-rating-pill low">其他</span>` : ''));
       const hasInstant = g.has115 || g.hasQuark;
       const countText = g.resources.length > 1
         ? `${g.resources.length} 个源`
@@ -2149,13 +2237,78 @@
     renderWishSearchResults();
   };
 
-  $('wish-results-list').onclick = e => {
+  $('wish-view-toggle').onclick = e => {
+    const pill = e.target.closest('.pill');
+    if (!pill || !pill.dataset.wview) return;
+    wishViewMode = pill.dataset.wview;
+    renderWishSearchResults();
+  };
+
+  $('wish-results-list').onclick = async e => {
     const trigger = e.target.closest('[data-wish-open]');
-    if (!trigger) return;
-    const idx = parseInt(trigger.dataset.wishOpen, 10);
-    if (Number.isFinite(idx) && wishSearchGroups[idx]) {
-      const mediaHint = wishSearchData?.meta?.media_type || $('wish-cat')?.value || 'all';
-      openMoviePickModal(wishSearchGroups[idx], mediaHint);
+    if (trigger) {
+      const idx = parseInt(trigger.dataset.wishOpen, 10);
+      if (Number.isFinite(idx) && wishSearchGroups[idx]) {
+        const mediaHint = wishSearchData?.meta?.media_type || $('wish-cat')?.value || 'all';
+        openMoviePickModal(wishSearchGroups[idx], mediaHint);
+      }
+      return;
+    }
+    const btn = e.target.closest('button');
+    if (!btn || !wishSearchData) return;
+    const { wishPick, wishCopy } = btn.dataset;
+    const item = (wishSearchData.results || []).find(r => r.id === (wishPick || wishCopy));
+    if (!item) return;
+
+    if (wishCopy) {
+      try {
+        await navigator.clipboard.writeText(item.url);
+        toast('已复制资源链接');
+      } catch {
+        toast('复制失败，请手动复制', true);
+      }
+      return;
+    }
+    if (wishPick) {
+      const selEl = btn.closest('.wish-res-item')?.querySelector('.item-target-select');
+      let target = selEl ? wishTargets[parseInt(selEl.value, 10)] : null;
+      if (item.kind === 'quark' && (!target || target.cloud !== 'quark')) {
+        target = wishTargets.find(t => t.cloud === 'quark');
+      } else if (item.kind !== 'quark' && (!target || target.cloud === 'quark')) {
+        target = wishTargets.find(t => t.cloud !== 'quark');
+      }
+      if (!target) {
+        toast('请先选择存放位置', true);
+        return;
+      }
+      btn.disabled = true;
+      const oldText = btn.textContent;
+      btn.textContent = (item.kind === '115' || item.kind === 'quark') ? '正在秒存…' : '提交中…';
+      try {
+        await api('/api/wish/submit', {
+          method: 'POST',
+          body: JSON.stringify({
+            title: item.title,
+            kind: item.kind,
+            source: item.source,
+            url: item.url,
+            password: item.password || '',
+            size_text: item.size_text || '',
+            target_path: target.source_path,
+            target_task_id: target.task_id || '',
+            target_label: target.label,
+          }),
+        });
+        toast((item.kind === '115' || item.kind === 'quark')
+          ? `已 0 秒秒存到 ${target.source_path}，正在自动入库并刷新 Emby！`
+          : `已推送 115 离线（目标 ${target.source_path}），完成后自动扫库刷新 Emby`);
+        await refreshWishList();
+        btn.textContent = '已提交 ✓';
+      } catch (err) {
+        toast(err.message, true);
+        btn.disabled = false;
+        btn.textContent = oldText;
+      }
     }
   };
 

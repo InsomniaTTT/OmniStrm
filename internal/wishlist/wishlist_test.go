@@ -127,3 +127,69 @@ func TestSplitQueryAndYearAndBuildPanSouQueries(t *testing.T) {
 		t.Fatalf("unexpected PanSou queries for 后会有期2026: %v", qs2)
 	}
 }
+
+func TestSearchSkeletonBucketing_HarryPotter2026(t *testing.T) {
+	// 1. 验证前置年份栏目标题不会切出纯 "2026"
+	mt, yr := extractMovieTitleAndYear("2026 4K｜后会友期 更新至第12期")
+	if mt != "后会友期" || yr != "2026" {
+		t.Fatalf("extractMovieTitleAndYear leading year failed: got (%q, %q)", mt, yr)
+	}
+
+	// 2. 验证系列合集识别
+	for _, colTitle := range []string{
+		"名称: 哈利波特合集",
+		"哈利波特系列八部全集1080P中英字幕.95.72GB【电影系列合集】",
+		"名称: 哈利·波特系列（全8部）Max满屏版",
+		"Harry Potter Complete Collection 2001-2011 2160p",
+	} {
+		if !isCollectionResource(colTitle) {
+			t.Fatalf("expected %q to be detected as collection", colTitle)
+		}
+	}
+	if isCollectionResource("哈利·波特与魔法石 (2001) 4K REMUX") {
+		t.Fatalf("single movie must not be detected as collection")
+	}
+
+	// 3. 验证实体骨架归桶：2001 影版与 2026 剧版严格分离，美版 Sorcerer 合并入 2001 魔法石，密室归入 2002 密室
+	coreCN := normalizeForLocalMatch("哈利·波特")
+	coreEng := normalizeForLocalMatch("Harry Potter")
+	skel := []searchSkeletonEntity{
+		{
+			DoubanID: "36343738", Title: "哈利·波特与魔法石", SubTitle: "Harry Potter and the Philosopher's Stone", Year: "2026", IsTV: true,
+			NormTitle: normalizeForLocalMatch("哈利·波特与魔法石"),
+			NormSub:   normalizeForLocalMatch("Harry Potter and the Philosopher's Stone"),
+			SubTokens: append(splitSubtitleTokens("哈利·波特与魔法石", coreCN), splitSubtitleTokens("Harry Potter and the Philosopher's Stone", coreEng)...),
+		},
+		{
+			DoubanID: "1295038", Title: "哈利·波特与魔法石", SubTitle: "Harry Potter and the Sorcerer's Stone", Year: "2001",
+			NormTitle: normalizeForLocalMatch("哈利·波特与魔法石"),
+			NormSub:   normalizeForLocalMatch("Harry Potter and the Sorcerer's Stone"),
+			SubTokens: append(splitSubtitleTokens("哈利·波特与魔法石", coreCN), splitSubtitleTokens("Harry Potter and the Sorcerer's Stone", coreEng)...),
+		},
+		{
+			DoubanID: "1296996", Title: "哈利·波特与密室", SubTitle: "Harry Potter and the Chamber of Secrets", Year: "2002",
+			NormTitle: normalizeForLocalMatch("哈利·波特与密室"),
+			NormSub:   normalizeForLocalMatch("Harry Potter and the Chamber of Secrets"),
+			SubTokens: append(splitSubtitleTokens("哈利·波特与密室", coreCN), splitSubtitleTokens("Harry Potter and the Chamber of Secrets", coreEng)...),
+		},
+	}
+
+	check := func(raw, wantID string) {
+		t.Helper()
+		et, ey := extractMovieTitleAndYear(raw)
+		hit := matchSkeletonEntity(raw, et, ey, coreCN, coreEng, skel)
+		gotID := ""
+		if hit != nil {
+			gotID = hit.DoubanID
+		}
+		if gotID != wantID {
+			t.Fatalf("matchSkeletonEntity(%q) = %q, want %q", raw, gotID, wantID)
+		}
+	}
+
+	check("Harry.Potter.and.the.Sorcerers.Stone.2001.2160p.UHD.BluRay", "1295038")
+	check("哈利·波特与魔法石 (2001) 4K HDR 国英双语", "1295038")
+	check("哈利·波特与魔法石 2026 S01E01 4K", "36343738")
+	check("Harry.Potter.and.the.Chamber.of.Secrets.2002.2160p.REMUX", "1296996")
+	check("哈利波特与密室 4K 蓝光原盘", "1296996")
+}

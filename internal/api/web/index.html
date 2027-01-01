@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.5.0">
+  <link rel="stylesheet" href="/styles.css?v=5.6.0">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -259,6 +259,12 @@
                 <button type="button" class="pill" data-wsrc="tpb">海盗湾</button>
                 <button type="button" class="pill" data-wsrc="eztv">EZTV</button>
                 <button type="button" class="pill" data-wsrc="mikan">蜜柑</button>
+              </div>
+              <div class="discover-bar-right">
+                <div class="filter-pills" id="wish-view-toggle" style="margin:0">
+                  <button type="button" class="pill active" data-wview="poster" title="按影片合并为大海报墙">海报</button>
+                  <button type="button" class="pill" data-wview="list" title="按原始资源条平铺列表">列表</button>
+                </div>
               </div>
             </div>
             <div id="wish-result-summary" class="summary-line muted"></div>
@@ -1521,6 +1527,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.5.0"></script>
+  <script src="/app.js?v=5.6.0"></script>
 </body>
 </html>
