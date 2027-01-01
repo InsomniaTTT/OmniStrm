@@ -1,6 +1,7 @@
 package wishlist
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -276,5 +277,39 @@ func TestRankAndDedupResults_PreservesTPBWhenPanSouOverflows(t *testing.T) {
 	}
 	if !foundTPB {
 		t.Fatalf("expected TPB result to be preserved despite 90 high-score PanSou items, got %d results with 0 TPB", len(ranked))
+	}
+}
+
+func TestExternalRatings_IMDbDatasetAndRottenTomatoes(t *testing.T) {
+	tmp := t.TempDir()
+	gzPath := filepath.Join(tmp, "imdb_ratings.tsv.gz")
+	f, err := os.Create(gzPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gw := gzip.NewWriter(f)
+	_, _ = gw.Write([]byte("tconst\taverageRating\tnumVotes\ntt15239678\t8.5\t580000\ntt0000001\t5.1\t5\n"))
+	_ = gw.Close()
+	_ = f.Close()
+
+	store := NewExternalRatingsStore(tmp, nil)
+	r, votes, ok := store.LookupIMDbByID("tt15239678")
+	if !ok || r != 8.5 || votes != 580000 {
+		t.Fatalf("LookupIMDbByID(tt15239678) = (%v, %v, %v), want (8.5, 580000, true)", r, votes, ok)
+	}
+	if _, _, okLow := store.LookupIMDbByID("tt0000001"); okLow {
+		t.Fatalf("expected low-vote entry (<20) to be skipped")
+	}
+
+	rtHTML := `
+	<search-page-media-row release-year="2024" tomatometer-is-certified="true" tomatometer-score="92">
+		<a href="https://www.rottentomatoes.com/m/dune_part_two" slot="title">Dune: Part Two</a>
+	</search-page-media-row>
+	<search-page-media-row release-year="1984" tomatometer-score="37">
+		<a href="https://www.rottentomatoes.com/m/dune" slot="title">Dune</a>
+	</search-page-media-row>`
+	sc, pct, u, cert, hit := parseRottenTomatoesSearchHTML(rtHTML, "Dune: Part Two", "2024")
+	if !hit || sc != 92 || pct != "92%" || !cert || u != "https://www.rottentomatoes.com/m/dune_part_two" {
+		t.Fatalf("parseRottenTomatoesSearchHTML failed: sc=%d pct=%q u=%q cert=%v hit=%v", sc, pct, u, cert, hit)
 	}
 }

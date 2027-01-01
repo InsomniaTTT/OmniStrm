@@ -56,6 +56,13 @@ type Recent4KItem struct {
 	DoubanGenres  []string `json:"douban_genres,omitempty"`
 	PosterURL     string   `json:"poster_url,omitempty"`
 	IMDBID        string   `json:"imdb_id,omitempty"`
+	IMDbRating    float64  `json:"imdb_rating,omitempty"`
+	IMDbVotes     int      `json:"imdb_votes,omitempty"`
+	IMDbURL       string   `json:"imdb_url,omitempty"`
+	RTScore       int      `json:"rt_score,omitempty"`
+	RTPercent     string   `json:"rt_percent,omitempty"`
+	RTURL         string   `json:"rt_url,omitempty"`
+	RTCertified   bool     `json:"rt_certified,omitempty"`
 	ExistingLocal []string `json:"existing_local,omitempty"`
 }
 
@@ -74,9 +81,10 @@ type Recent4KResponse struct {
 type Recent4KOptions struct {
 	Days      int
 	PanSouURL string
-	Tasks     []config.TaskConfig
-	Now       time.Time
-	Cache     *doubanRatingCache
+	Tasks      []config.TaskConfig
+	Now        time.Time
+	Cache      *doubanRatingCache
+	ExtRatings *ExternalRatingsStore
 	// 可选覆盖地址（单元测试注入 mock server 用，生产留空）
 	TPBBaseURL          string
 	DoubanBaseURL       string
@@ -403,6 +411,11 @@ func FetchRecent4KMovies(ctx context.Context, hc *http.Client, opts Recent4KOpti
 	// 下次打开或刷新页面即可 0ms 命中完整豆瓣评分。
 	if len(remainingJobs) > 0 && opts.Cache != nil {
 		go warmRemainingDoubanCache(hc, remainingJobs, opts.Cache, doubanWebBase, doubanBase, doubanMobileBase)
+	}
+
+	// 补充 IMDb 官方每日评分与烂番茄 Tomatometer（本地 O(1) + 缓存优先 + 限时并发）
+	if opts.ExtRatings != nil {
+		opts.ExtRatings.EnrichRecent4K(ctx, hc, enriched, true)
 	}
 
 	// 一次性扫描本地 STRM 库（含 Emby 刮削 .nfo 的中文名/原名/IMDB ID）进行查重

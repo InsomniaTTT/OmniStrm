@@ -107,6 +107,7 @@ type Manager struct {
 	recent4kMu    sync.Mutex
 	recent4kCache map[int]*Recent4KResponse
 	doubanCache   *doubanRatingCache
+	extRatings    *ExternalRatingsStore
 
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -117,8 +118,10 @@ type Manager struct {
 func NewManager(storePath string, hooks Hooks, log *slog.Logger) *Manager {
 	ctx, cancel := context.WithCancel(context.Background())
 	dbCachePath := ""
+	cfgDir := ""
 	if storePath != "" {
-		dbCachePath = filepath.Join(filepath.Dir(storePath), "douban_cache.json")
+		cfgDir = filepath.Dir(storePath)
+		dbCachePath = filepath.Join(cfgDir, "douban_cache.json")
 	}
 	m := &Manager{
 		storePath:     storePath,
@@ -128,9 +131,11 @@ func NewManager(storePath string, hooks Hooks, log *slog.Logger) *Manager {
 		items:         make([]*WishItem, 0),
 		recent4kCache: make(map[int]*Recent4KResponse),
 		doubanCache:   newDoubanRatingCache(dbCachePath),
+		extRatings:    NewExternalRatingsStore(cfgDir, log),
 		ctx:           ctx,
 		cancel:        cancel,
 	}
+	m.extRatings.StartBackgroundSync(ctx)
 	m.load()
 	m.wg.Add(3)
 	go m.pollLoop()
@@ -156,6 +161,7 @@ func (m *Manager) Search(ctx context.Context, query, category string) *SearchRes
 		TorznabKey: cfg.Wishlist.TorznabKey,
 		Tasks:      cfg.Tasks,
 		Cache:      m.doubanCache,
+		ExtRatings: m.extRatings,
 	})
 }
 
@@ -201,6 +207,9 @@ func (m *Manager) Recent4K(ctx context.Context, days int, forceRefresh bool) *Re
 					// 每次读取缓存也顺手用最新本地 STRM/.nfo 索引刷新「已有」标记，刚入库的片子立即可见变化
 					itemsCopy[i].ExistingLocal = matchLocalLibraryIndex(localIdx, itemsCopy[i].MovieTitle, itemsCopy[i].OriginalTitle, itemsCopy[i].Title, itemsCopy[i].IMDBID)
 				}
+				if m.extRatings != nil {
+					m.extRatings.EnrichRecent4K(ctx, nil, itemsCopy, false)
+				}
 				cp.Items = itemsCopy
 			}
 			m.recent4kMu.Unlock()
@@ -211,10 +220,11 @@ func (m *Manager) Recent4K(ctx context.Context, days int, forceRefresh bool) *Re
 
 	cfg := m.hooks.GetConfig()
 	res := FetchRecent4KMovies(ctx, m.hc, Recent4KOptions{
-		Days:      days,
-		PanSouURL: cfg.Wishlist.PanSouURL,
-		Tasks:     cfg.Tasks,
-		Cache:     m.doubanCache,
+		Days:       days,
+		PanSouURL:  cfg.Wishlist.PanSouURL,
+		Tasks:      cfg.Tasks,
+		Cache:      m.doubanCache,
+		ExtRatings: m.extRatings,
 	})
 
 	m.recent4kMu.Lock()

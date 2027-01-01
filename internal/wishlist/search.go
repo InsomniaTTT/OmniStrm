@@ -51,6 +51,13 @@ type SearchResult struct {
 	DoubanURL     string   `json:"douban_url,omitempty"`
 	PosterURL     string   `json:"poster_url,omitempty"`
 	IMDBID        string   `json:"imdb_id,omitempty"`
+	IMDbRating    float64  `json:"imdb_rating,omitempty"`
+	IMDbVotes     int      `json:"imdb_votes,omitempty"`
+	IMDbURL       string   `json:"imdb_url,omitempty"`
+	RTScore       int      `json:"rt_score,omitempty"`
+	RTPercent     string   `json:"rt_percent,omitempty"`
+	RTURL         string   `json:"rt_url,omitempty"`
+	RTCertified   bool     `json:"rt_certified,omitempty"`
 	ExistingLocal []string `json:"existing_local,omitempty"`
 	GroupKey      string   `json:"group_key,omitempty"`  // 后端实体归桶键：db:<id> | col:<series> | t:<norm> | misc:other
 	GroupKind     string   `json:"group_kind,omitempty"` // "" | "collection" | "other"
@@ -74,6 +81,7 @@ type SearchOptions struct {
 	TorznabKey string
 	Tasks      []config.TaskConfig
 	Cache      *doubanRatingCache
+	ExtRatings *ExternalRatingsStore
 }
 
 var (
@@ -276,6 +284,9 @@ func SearchAll(ctx context.Context, hc *http.Client, opts SearchOptions) *Search
 
 	ranked := rankAndDedupResults(all, meta)
 	enrichSearchResultsWithMetaAndDouban(ctx, hc, ranked, meta, preSkel, opts.Cache, opts.Tasks)
+	if opts.ExtRatings != nil {
+		opts.ExtRatings.EnrichSearchResults(ctx, hc, ranked)
+	}
 	counts := map[string]int{}
 	for _, r := range ranked {
 		counts[r.SourceGroup]++
