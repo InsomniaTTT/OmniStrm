@@ -405,10 +405,10 @@ func FetchRecent4KMovies(ctx context.Context, hc *http.Client, opts Recent4KOpti
 		go warmRemainingDoubanCache(hc, remainingJobs, opts.Cache, doubanWebBase, doubanBase, doubanMobileBase)
 	}
 
-	// 一次性扫描本地 STRM 库进行轻量级查重
+	// 一次性扫描本地 STRM 库（含 Emby 刮削 .nfo 的中文名/原名/IMDB ID）进行查重
 	localIndex := buildLocalLibraryIndex(opts.Tasks)
 	for i := range enriched {
-		enriched[i].ExistingLocal = matchLocalLibraryIndex(localIndex, enriched[i].MovieTitle, enriched[i].OriginalTitle)
+		enriched[i].ExistingLocal = matchLocalLibraryIndex(localIndex, enriched[i].MovieTitle, enriched[i].OriginalTitle, enriched[i].Title, enriched[i].IMDBID)
 		enriched[i].ID = fmt.Sprintf("r4k_%d", i+1)
 	}
 
@@ -1980,14 +1980,70 @@ func fetchDoubanRexxarDetail(ctx context.Context, hc *http.Client, mobileBase, i
 	return nil
 }
 
+var (
+	reNFOTitle         = regexp.MustCompile(`(?is)<title>\s*([^<]{1,120}?)\s*</title>`)
+	reNFOOriginalTitle = regexp.MustCompile(`(?is)<originaltitle>\s*([^<]{1,120}?)\s*</originaltitle>`)
+	reNFOIMDBID        = regexp.MustCompile(`(?is)<(?:imdbid|imdb_id|uniqueid[^>]*type=["']imdb["'][^>]*)>\s*(tt\d{6,10})\s*</(?:imdbid|imdb_id|uniqueid)>`)
+)
+
 type localLibEntry struct {
-	norm  string
-	label string
+	norm      string   // 目录/文件名归一化
+	nfoTitles []string // .nfo 中的 <title> / <originaltitle> 归一化
+	imdbID    string   // .nfo 中的 tt 编号（小写）
+	label     string
+}
+
+func parseNFOMetaBrief(nfoPath string) (titles []string, imdbID string) {
+	f, err := os.Open(nfoPath)
+	if err != nil {
+		return nil, ""
+	}
+	defer func() { _ = f.Close() }()
+	buf := make([]byte, 4096)
+	n, _ := f.Read(buf)
+	if n == 0 {
+		return nil, ""
+	}
+	text := string(buf[:n])
+	if m := reNFOTitle.FindStringSubmatch(text); len(m) == 2 {
+		if t := normalizeForLocalMatch(html.UnescapeString(m[1])); len([]rune(t)) >= 2 {
+			titles = append(titles, t)
+		}
+	}
+	if m := reNFOOriginalTitle.FindStringSubmatch(text); len(m) == 2 {
+		if t := normalizeForLocalMatch(html.UnescapeString(m[1])); len([]rune(t)) >= 2 {
+			titles = append(titles, t)
+		}
+	}
+	if m := reNFOIMDBID.FindStringSubmatch(text); len(m) == 2 {
+		imdbID = strings.ToLower(strings.TrimSpace(m[1]))
+	}
+	return titles, imdbID
 }
 
 func buildLocalLibraryIndex(tasks []config.TaskConfig) []localLibEntry {
 	var idx []localLibEntry
-	seen := map[string]bool{}
+	seen := map[string]int{} // label -> idx pos
+
+	addEntry := func(label, norm string, nfoTitles []string, imdbID string) {
+		if pos, ok := seen[label]; ok {
+			if len(nfoTitles) > 0 {
+				idx[pos].nfoTitles = append(idx[pos].nfoTitles, nfoTitles...)
+			}
+			if idx[pos].imdbID == "" && imdbID != "" {
+				idx[pos].imdbID = imdbID
+			}
+			return
+		}
+		seen[label] = len(idx)
+		idx = append(idx, localLibEntry{
+			norm:      norm,
+			nfoTitles: nfoTitles,
+			imdbID:    imdbID,
+			label:     label,
+		})
+	}
+
 	for _, t := range tasks {
 		if !t.IsEnabled() || strings.TrimSpace(t.TargetDir) == "" {
 			continue
@@ -1998,26 +2054,47 @@ func buildLocalLibraryIndex(tasks []config.TaskConfig) []localLibEntry {
 		}
 		for _, e := range ents {
 			name := e.Name()
-			norm := normalizeForLocalMatch(name)
-			if len([]rune(norm)) >= 2 {
-				label := fmt.Sprintf("%s / %s", t.Name, name)
-				if !seen[label] {
-					seen[label] = true
-					idx = append(idx, localLibEntry{norm: norm, label: label})
+			fullPath := filepath.Join(t.TargetDir, name)
+			// 顶层直接散落的 .nfo 文件（如 单文件电影.nfo）
+			if !e.IsDir() && strings.EqualFold(filepath.Ext(name), ".nfo") {
+				nfoTitles, imdbID := parseNFOMetaBrief(fullPath)
+				if len(nfoTitles) > 0 || imdbID != "" {
+					base := strings.TrimSuffix(name, filepath.Ext(name))
+					label := fmt.Sprintf("%s / %s", t.Name, base)
+					addEntry(label, normalizeForLocalMatch(base), nfoTitles, imdbID)
 				}
+				continue
 			}
+
+			norm := normalizeForLocalMatch(name)
+			label := fmt.Sprintf("%s / %s", t.Name, name)
+			if len([]rune(norm)) >= 2 {
+				addEntry(label, norm, nil, "")
+			}
+
 			if e.IsDir() {
-				subEnts, sErr := os.ReadDir(filepath.Join(t.TargetDir, name))
+				subEnts, sErr := os.ReadDir(fullPath)
 				if sErr != nil {
 					continue
 				}
+				nfoRead := 0
 				for _, se := range subEnts {
-					sn := normalizeForLocalMatch(se.Name())
-					if len([]rune(sn)) >= 2 {
-						label := fmt.Sprintf("%s / %s/%s", t.Name, name, se.Name())
-						if !seen[label] {
-							seen[label] = true
-							idx = append(idx, localLibEntry{norm: sn, label: label})
+					seName := se.Name()
+					// 读取文件夹内前 2 个 .nfo（如 Clayface.2026...nfo、Proxies.2026...nfo、tvshow.nfo），
+					// 将 Emby 刮削出的中文名/外文原名/IMDB ID 挂到该影片条目上
+					if !se.IsDir() && strings.EqualFold(filepath.Ext(seName), ".nfo") && nfoRead < 2 {
+						nfoTitles, imdbID := parseNFOMetaBrief(filepath.Join(fullPath, seName))
+						if len(nfoTitles) > 0 || imdbID != "" {
+							addEntry(label, norm, nfoTitles, imdbID)
+							nfoRead++
+						}
+						continue
+					}
+					if se.IsDir() || strings.EqualFold(filepath.Ext(seName), ".strm") {
+						sn := normalizeForLocalMatch(strings.TrimSuffix(seName, filepath.Ext(seName)))
+						if len([]rune(sn)) >= 2 {
+							subLabel := fmt.Sprintf("%s / %s/%s", t.Name, name, seName)
+							addEntry(subLabel, sn, nil, "")
 						}
 					}
 				}
@@ -2027,10 +2104,12 @@ func buildLocalLibraryIndex(tasks []config.TaskConfig) []localLibEntry {
 	return idx
 }
 
-func matchLocalLibraryIndex(idx []localLibEntry, title, origTitle string) []string {
+func matchLocalLibraryIndex(idx []localLibEntry, title, origTitle, rawTitle, imdbID string) []string {
 	if len(idx) == 0 {
 		return nil
 	}
+	wantIMDB := strings.ToLower(strings.TrimSpace(imdbID))
+
 	var needles []string
 	for _, s := range []string{title, origTitle} {
 		n := normalizeForLocalMatch(s)
@@ -2043,19 +2122,63 @@ func matchLocalLibraryIndex(idx []localLibEntry, title, origTitle string) []stri
 			needles = append(needles, n)
 		}
 	}
-	if len(needles) == 0 {
+	rawNorm := normalizeForLocalMatch(rawTitle)
+
+	if wantIMDB == "" && len(needles) == 0 && len([]rune(rawNorm)) < 2 {
 		return nil
 	}
+
 	var hits []string
+	seenHit := map[string]bool{}
+	addHit := func(label string) {
+		if !seenHit[label] {
+			seenHit[label] = true
+			hits = append(hits, label)
+		}
+	}
+
 	for _, e := range idx {
-		for _, n := range needles {
-			if strings.Contains(e.norm, n) {
-				hits = append(hits, e.label)
-				break
+		matched := false
+		// 1. 精确 IMDB ID 命中（100% 准确，无视中英文译名差异）
+		if wantIMDB != "" && e.imdbID != "" && wantIMDB == e.imdbID {
+			matched = true
+		}
+		// 2. 片名/原名命中本地目录名或 .nfo 中文名/原名
+		if !matched {
+			for _, n := range needles {
+				if e.norm != "" && strings.Contains(e.norm, n) {
+					matched = true
+					break
+				}
+				for _, nt := range e.nfoTitles {
+					if nt == n || (len([]rune(n)) >= 3 && strings.Contains(nt, n)) || (len([]rune(nt)) >= 3 && strings.Contains(n, nt)) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					break
+				}
 			}
 		}
-		if len(hits) >= 3 {
-			break
+		// 3. 资源原始完整标题（如 "以他人之名 En nombre de otro (2026)"）包含本地 .nfo 的标准中文名或外文原名（如 "En nombre de otro"）
+		if !matched && rawNorm != "" {
+			for _, nt := range e.nfoTitles {
+				minLen := 6
+				if hasHan(nt) {
+					minLen = 2
+				}
+				if len([]rune(nt)) >= minLen && strings.Contains(rawNorm, nt) {
+					matched = true
+					break
+				}
+			}
+		}
+		if matched {
+			addHit(e.label)
+			if len(hits) >= 3 {
+				break
+			}
 		}
 	}
 	return hits

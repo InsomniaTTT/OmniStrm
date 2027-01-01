@@ -802,7 +802,7 @@ func enrichSearchResultsWithMetaAndDouban(ctx context.Context, hc *http.Client, 
 		if r.MovieTitle == "" {
 			r.MovieTitle = r.Title
 		}
-		r.ExistingLocal = matchLocalLibraryIndex(localIndex, r.MovieTitle, r.OriginalTitle)
+		r.ExistingLocal = matchLocalLibraryIndex(localIndex, r.MovieTitle, r.OriginalTitle, r.Title, r.IMDBID)
 	}
 }
 

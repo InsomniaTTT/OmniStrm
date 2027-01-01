@@ -193,3 +193,30 @@ func TestSearchSkeletonBucketing_HarryPotter2026(t *testing.T) {
 	check("Harry.Potter.and.the.Chamber.of.Secrets.2002.2160p.REMUX", "1296996")
 	check("哈利波特与密室 4K 蓝光原盘", "1296996")
 }
+
+func TestLocalLibraryIndex_NFOMatching(t *testing.T) {
+	tmp := t.TempDir()
+	// 1. 英文目录名 Clayface，Emby .nfo 含中文名「泥面人」+ IMDB ID
+	clayDir := filepath.Join(tmp, "Clayface.2026.2160p.WEB-DL")
+	_ = os.MkdirAll(clayDir, 0o755)
+	_ = os.WriteFile(filepath.Join(clayDir, "Clayface.2026.nfo"), []byte(`<?xml version="1.0"?><movie><title>泥面人</title><originaltitle>Clayface</originaltitle><imdbid>tt34890576</imdbid></movie>`), 0o644)
+
+	// 2. 英文目录名 Proxies，Emby .nfo 含中文译名「以他之名」+ 西语原名「En nombre de otro」+ IMDB ID
+	proxDir := filepath.Join(tmp, "Proxies.2026.2160p.NF.WEB-DL")
+	_ = os.MkdirAll(proxDir, 0o755)
+	_ = os.WriteFile(filepath.Join(proxDir, "Proxies.2026.nfo"), []byte(`<?xml version="1.0"?><movie><title>以他之名</title><originaltitle>En nombre de otro</originaltitle><imdbid>tt38973703</imdbid></movie>`), 0o644)
+
+	en := true
+	tasks := []config.TaskConfig{{ID: "movie", Name: "电影", Enabled: &en, TargetDir: tmp}}
+	idx := buildLocalLibraryIndex(tasks)
+
+	if hits := matchLocalLibraryIndex(idx, "泥面人", "", "泥面人 (2026) 4K HDR", ""); len(hits) == 0 {
+		t.Fatalf("expected 泥面人 to match Clayface .nfo, got none")
+	}
+	if hits := matchLocalLibraryIndex(idx, "以他人之名", "", "以他人之名 En nombre de otro (2026)", ""); len(hits) == 0 {
+		t.Fatalf("expected 以他人之名 (En nombre de otro) to match Proxies .nfo, got none")
+	}
+	if hits := matchLocalLibraryIndex(idx, "完全无关的电影", "", "Unrelated Movie (2026)", "tt99999999"); len(hits) != 0 {
+		t.Fatalf("unexpected false positive match: %v", hits)
+	}
+}

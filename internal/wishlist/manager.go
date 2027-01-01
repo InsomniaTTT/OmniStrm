@@ -173,31 +173,33 @@ func (m *Manager) Recent4K(ctx context.Context, days int, forceRefresh bool) *Re
 		if cached, ok := m.recent4kCache[days]; ok && cached != nil && time.Since(cached.GeneratedAt) < recent4KCacheTTL {
 			cp := *cached
 			cp.FromCache = true
-			if len(cached.Items) > 0 && m.doubanCache != nil {
+			if len(cached.Items) > 0 {
 				now := time.Now()
 				itemsCopy := make([]Recent4KItem, len(cached.Items))
 				copy(itemsCopy, cached.Items)
+				localIdx := buildLocalLibraryIndex(m.hooks.GetConfig().Tasks)
 				for i := range itemsCopy {
-					if itemsCopy[i].DoubanID != "" {
-						continue
-					}
-					norm := normalizeForLocalMatch(itemsCopy[i].MovieTitle)
-					if info, hit := m.doubanCache.get(norm+"|"+itemsCopy[i].Year, now); hit && info.ID != "" {
-						itemsCopy[i].DoubanID = info.ID
-						itemsCopy[i].DoubanRating = info.Rating
-						itemsCopy[i].DoubanVotes = info.Votes
-						itemsCopy[i].DoubanURL = info.URL
-						itemsCopy[i].DoubanGenres = info.Genres
-						if info.Title != "" {
-							if itemsCopy[i].OriginalTitle == "" && !strings.EqualFold(itemsCopy[i].MovieTitle, info.Title) {
-								itemsCopy[i].OriginalTitle = itemsCopy[i].MovieTitle
+					if m.doubanCache != nil && itemsCopy[i].DoubanID == "" {
+						norm := normalizeForLocalMatch(itemsCopy[i].MovieTitle)
+						if info, hit := m.doubanCache.get(norm+"|"+itemsCopy[i].Year, now); hit && info.ID != "" {
+							itemsCopy[i].DoubanID = info.ID
+							itemsCopy[i].DoubanRating = info.Rating
+							itemsCopy[i].DoubanVotes = info.Votes
+							itemsCopy[i].DoubanURL = info.URL
+							itemsCopy[i].DoubanGenres = info.Genres
+							if info.Title != "" {
+								if itemsCopy[i].OriginalTitle == "" && !strings.EqualFold(itemsCopy[i].MovieTitle, info.Title) {
+									itemsCopy[i].OriginalTitle = itemsCopy[i].MovieTitle
+								}
+								itemsCopy[i].MovieTitle = info.Title
 							}
-							itemsCopy[i].MovieTitle = info.Title
-						}
-						if info.PosterURL != "" {
-							itemsCopy[i].PosterURL = info.PosterURL
+							if info.PosterURL != "" {
+								itemsCopy[i].PosterURL = info.PosterURL
+							}
 						}
 					}
+					// 每次读取缓存也顺手用最新本地 STRM/.nfo 索引刷新「已有」标记，刚入库的片子立即可见变化
+					itemsCopy[i].ExistingLocal = matchLocalLibraryIndex(localIdx, itemsCopy[i].MovieTitle, itemsCopy[i].OriginalTitle, itemsCopy[i].Title, itemsCopy[i].IMDBID)
 				}
 				cp.Items = itemsCopy
 			}

@@ -9,8 +9,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode"
@@ -286,72 +284,13 @@ func fetchIMDBSuggest(ctx context.Context, hc *http.Client, engQuery, wantYear s
 	return best
 }
 
-// FindLocalMatches 扫描各已启用任务本地 TargetDir 的前 2 层目录/文件名，提示用户媒体库是否已有同名资源，避免重复下载。
+// FindLocalMatches 扫描各已启用任务本地 TargetDir（含目录名与 Emby .nfo 中的中文名/原名/IMDB ID），提示用户媒体库是否已有同名资源。
 func FindLocalMatches(tasks []config.TaskConfig, meta *MediaMeta) []string {
 	if meta == nil {
 		return nil
 	}
-	var needles []string
-	addNeedle := func(s string) {
-		n := normalizeForLocalMatch(s)
-		if len([]rune(n)) >= 2 {
-			needles = append(needles, n)
-		}
-	}
-	addNeedle(meta.Query)
-	addNeedle(meta.Title)
-	addNeedle(meta.OriginalTitle)
-	if len(needles) == 0 {
-		return nil
-	}
-
-	var hits []string
-	seen := map[string]bool{}
-	for _, t := range tasks {
-		if !t.IsEnabled() || strings.TrimSpace(t.TargetDir) == "" {
-			continue
-		}
-		ents, err := os.ReadDir(t.TargetDir)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
-			name := e.Name()
-			norm := normalizeForLocalMatch(name)
-			if matchAnyNeedle(norm, needles) {
-				label := fmt.Sprintf("%s / %s", t.Name, name)
-				if !seen[label] {
-					seen[label] = true
-					hits = append(hits, label)
-					if len(hits) >= 6 {
-						return hits
-					}
-				}
-				continue
-			}
-			// 针对 My Collection 等两层分类目录检查一级子目录
-			if e.IsDir() {
-				subEnts, sErr := os.ReadDir(filepath.Join(t.TargetDir, name))
-				if sErr != nil {
-					continue
-				}
-				for _, se := range subEnts {
-					sn := normalizeForLocalMatch(se.Name())
-					if matchAnyNeedle(sn, needles) {
-						label := fmt.Sprintf("%s / %s/%s", t.Name, name, se.Name())
-						if !seen[label] {
-							seen[label] = true
-							hits = append(hits, label)
-							if len(hits) >= 6 {
-								return hits
-							}
-						}
-					}
-				}
-			}
-		}
-	}
-	return hits
+	idx := buildLocalLibraryIndex(tasks)
+	return matchLocalLibraryIndex(idx, meta.Title, meta.OriginalTitle, meta.Query, meta.IMDBID)
 }
 
 func normalizeForLocalMatch(s string) string {
