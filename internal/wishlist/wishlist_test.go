@@ -342,6 +342,28 @@ func TestExpandAdultQueriesAndParseSukebeiRSS(t *testing.T) {
 		t.Fatalf("expandAdultQueries(ssis001) = %v, want [SSIS-001 SSIS001]", qs)
 	}
 
+	qsSpace := expandAdultQueries("hongkong doll")
+	foundCompact := false
+	for _, s := range qsSpace {
+		if s == "hongkongdoll" {
+			foundCompact = true
+		}
+	}
+	if !foundCompact {
+		t.Fatalf("expected compact variant 'hongkongdoll' in %v", qsSpace)
+	}
+
+	qsCN := expandAdultQueries("国产无码 波多野结衣")
+	foundTrad := false
+	for _, s := range qsCN {
+		if s == "國產無碼 波多野結衣" {
+			foundTrad = true
+		}
+	}
+	if !foundTrad {
+		t.Fatalf("expected Traditional Chinese variant '國產無碼 波多野結衣' in %v", qsCN)
+	}
+
 	rssXML := []byte(`<rss xmlns:nyaa="https://sukebei.nyaa.si/xmlns/nyaa" version="2.0"><channel><item>
 		<title>SSIS-001 4K UHD</title>
 		<pubDate>Fri, 01 Jan 2027 11:34:21 -0000</pubDate>
@@ -356,5 +378,32 @@ func TestExpandAdultQueriesAndParseSukebeiRSS(t *testing.T) {
 	}
 	if items[0].SourceGroup != "sukebei" || items[0].Seeders != 42 || items[0].SizeBytes < 4<<30 {
 		t.Fatalf("unexpected sukebei item: %+v", items[0])
+	}
+
+	csvJSON := []byte(`{"torrents":[{"infohash":"07f90810875556cc4bd5c7c9682646a42911c444","name":"HongKongDoll 玩偶姐姐 4K 15部合集","size_bytes":8021756356,"created_unix":1765336531,"seeders":10}]}`)
+	dhtItems, err := parseTorrentsCSVJSON(csvJSON)
+	if err != nil || len(dhtItems) != 1 {
+		t.Fatalf("parseTorrentsCSVJSON failed: items=%d err=%v", len(dhtItems), err)
+	}
+	if dhtItems[0].SourceGroup != "dht" || dhtItems[0].Seeders != 10 || dhtItems[0].SizeBytes != 8021756356 {
+		t.Fatalf("unexpected dht item: %+v", dhtItems[0])
+	}
+
+	// 验证 PanSou 常规电影噪音过滤 & 私密中文排序加权
+	psItems := filterPanSouForAdult([]SearchResult{
+		{Kind: "magnet", Title: "2025年国产电影《比如父子》HD国语中字"},
+		{Kind: "quark", Title: "三国第一部 4K 夸克"},
+		{Kind: "magnet", Title: "SSIS-387 [无码破解] 河北彩花"},
+	})
+	if len(psItems) != 1 || psItems[0].Title != "SSIS-387 [无码破解] 河北彩花" {
+		t.Fatalf("filterPanSouForAdult failed: got %+v", psItems)
+	}
+
+	ranked := rankAndDedupResults([]SearchResult{
+		{Kind: "magnet", SourceGroup: "tpb", Title: "English Only Clip 1080p", InfoHash: "1111111111111111111111111111111111111111", Seeders: 15, SizeBytes: 1 << 30},
+		{Kind: "magnet", SourceGroup: "sukebei", Title: "[中文字幕] 国产精选 Cam 1080p", InfoHash: "2222222222222222222222222222222222222222", Seeders: 15, SizeBytes: 180 << 20},
+	}, &MediaMeta{Query: "国产", MediaType: "adult"})
+	if len(ranked) != 2 || ranked[0].SourceGroup != "sukebei" {
+		t.Fatalf("expected Chinese adult cam result to be preserved and ranked #1, got %+v", ranked)
 	}
 }

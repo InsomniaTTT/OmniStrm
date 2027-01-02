@@ -932,16 +932,27 @@
 
     document.querySelectorAll('#wish-source-filters .pill').forEach(p => {
       const k = p.dataset.wsrc;
-      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑', sukebei: 'Sukebei' };
+      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑', sukebei: 'Sukebei', dht: 'DHT 磁力' };
       const cnt = k === 'all' ? results.length : (source_counts[k] || 0);
       p.textContent = `${baseLabels[k] || k} (${cnt})`;
       p.classList.toggle('active', k === wishSourceFilter);
+      p.classList.toggle('hidden', k !== 'all' && cnt === 0 && k !== wishSourceFilter);
     });
 
-    const visible = wishSourceFilter === 'all' ? results : results.filter(r => r.source_group === wishSourceFilter);
+    const isAdult = meta?.media_type === 'adult';
+    const cnOnlyBtn = $('btn-wish-cn-only');
+    if (cnOnlyBtn) {
+      cnOnlyBtn.classList.toggle('hidden', !isAdult);
+      cnOnlyBtn.classList.toggle('active', !!wishCNOnly);
+    }
+
+    let visible = wishSourceFilter === 'all' ? results : results.filter(r => r.source_group === wishSourceFilter);
+    if (isAdult && wishCNOnly) {
+      visible = visible.filter(r => hasCJK(r.title));
+    }
     $('wish-results-wrap').classList.remove('hidden');
 
-    const effectiveView = meta?.media_type === 'adult' ? 'list' : wishViewMode;
+    const effectiveView = isAdult ? 'list' : wishViewMode;
     document.querySelectorAll('#wish-view-toggle .pill').forEach(p => {
       p.classList.toggle('active', p.dataset.wview === effectiveView);
     });
@@ -1120,6 +1131,7 @@
   let recent4kGroups = [];
   let wishSearchGroups = [];
   let wishViewMode = 'poster';
+  let wishCNOnly = false;
   let activeR4KGroup = null;
 
   const SHORT_SRC_LABEL = {
@@ -1130,6 +1142,7 @@
     eztv: 'EZTV',
     mikan: '蜜柑',
     sukebei: 'Sukebei',
+    dht: 'DHT磁力',
     torznab: 'Torznab',
   };
 
@@ -2268,6 +2281,7 @@
     btn.disabled = true;
     btn.textContent = '搜种中…';
     wishSourceFilter = 'all';
+    wishCNOnly = false;
     try {
       wishSearchData = await api('/api/wish/search', {
         method: 'POST',
@@ -2315,6 +2329,13 @@
     wishSourceFilter = pill.dataset.wsrc;
     renderWishSearchResults();
   };
+
+  if ($('btn-wish-cn-only')) {
+    $('btn-wish-cn-only').onclick = () => {
+      wishCNOnly = !wishCNOnly;
+      renderWishSearchResults();
+    };
+  }
 
   $('wish-view-toggle').onclick = e => {
     const pill = e.target.closest('.pill');

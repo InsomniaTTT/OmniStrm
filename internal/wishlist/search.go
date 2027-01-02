@@ -91,243 +91,7 @@ var (
 	reAdultCodeSep = regexp.MustCompile(`(?i)^([a-z]{2,6})[-_\s]?(\d{2,6})$`)
 )
 
-// expandAdultQueries 针对私密/18+ 检索词做智能番号格式归一（如 "ssis001" -> ["SSIS-001", "ssis001"]），
-// 提升 Sukebei / 海盗湾 cat=500 / PanSou 命中率。
-func expandAdultQueries(raw string) []string {
-	q := strings.TrimSpace(raw)
-	if q == "" {
-		return nil
-	}
-	var out []string
-	seen := map[string]bool{}
-	add := func(s string) {
-		s = strings.TrimSpace(s)
-		if s == "" {
-			return
-		}
-		k := strings.ToLower(s)
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, s)
-		}
-	}
-	if m := reAdultCodeSep.FindStringSubmatch(q); len(m) == 3 {
-		prefix := strings.ToUpper(m[1])
-		num := m[2]
-		add(prefix + "-" + num)
-		add(prefix + num)
-	}
-	add(q)
-	if len(out) > 2 {
-		out = out[:2]
-	}
-	return out
-}
-
-// searchAdultAll 是「私密 (18+)」分类专属聚合管线：跳过豆瓣/IMDB/烂番茄，
-// 并发搜索 Sukebei Nyaa RSS + 海盗湾 cat=500 成人专区 + PanSou 全插件（含 u3c3 / 115 / 夸克），并做本地库查重。
-func searchAdultAll(ctx context.Context, hc *http.Client, opts SearchOptions, start time.Time) *SearchResponse {
-	q := strings.TrimSpace(opts.Query)
-	queries := expandAdultQueries(q)
-	meta := &MediaMeta{
-		Query:       q,
-		Title:       q,
-		MediaType:   "adult",
-		SearchTerms: queries,
-	}
-	meta.ExistingLocal = FindLocalMatches(opts.Tasks, meta)
-
-	var (
-		mu       sync.Mutex
-		all      []SearchResult
-		warnings []string
-		wg       sync.WaitGroup
-	)
-	addResults := func(items []SearchResult, warn string) {
-		mu.Lock()
-		all = append(all, items...)
-		if warn != "" {
-			warnings = append(warnings, warn)
-		}
-		mu.Unlock()
-	}
-
-	// 1. Sukebei Nyaa RSS（日系/中文/欧美 18+ 磁力主力，含做种数与体积）
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		sCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		items, err := searchSukebei(sCtx, hc, queries[0])
-		if err != nil {
-			addResults(nil, "Sukebei: "+err.Error())
-			return
-		}
-		addResults(items, "")
-	}()
-
-	// 2. 海盗湾 TPB 成人分区（cat=500，覆盖 501 电影 / 505 HD / 506 短片）
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		defer cancel()
-		tpbHC := newHTTP1IPv4Client(12 * time.Second)
-		items, err := fetchPirateBayOnce(pCtx, tpbHC, queries[0], "500")
-		if err != nil {
-			addResults(nil, "海盗湾: "+err.Error())
-			return
-		}
-		addResults(items, "")
-	}()
-
-	// 3. PanSou 全插件并发检索（115 / 夸克 / u3c3 / 磁力）
-	if psURL := strings.TrimRight(strings.TrimSpace(opts.PanSouURL), "/"); psURL != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			var psWG sync.WaitGroup
-			var psMu sync.Mutex
-			var gotAny bool
-			var firstErr error
-			for _, pq := range queries {
-				pq := pq
-				psWG.Add(1)
-				go func() {
-					defer psWG.Done()
-					pCtx, cancel := context.WithTimeout(ctx, 14*time.Second)
-					defer cancel()
-					items, err := searchPanSou(pCtx, hc, psURL, pq)
-					psMu.Lock()
-					if err != nil {
-						if firstErr == nil {
-							firstErr = err
-						}
-					} else if len(items) > 0 {
-						gotAny = true
-					}
-					psMu.Unlock()
-					if len(items) > 0 {
-						addResults(items, "")
-					}
-				}()
-			}
-			psWG.Wait()
-			if !gotAny && firstErr != nil {
-				addResults(nil, "PanSou: "+firstErr.Error())
-			}
-		}()
-	}
-
-	// 4. 可选 Torznab
-	if tzURL := strings.TrimSpace(opts.TorznabURL); tzURL != "" {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			pCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
-			defer cancel()
-			items, err := searchTorznab(pCtx, hc, tzURL, opts.TorznabKey, queries[0], "")
-			if err != nil {
-				addResults(nil, "Torznab: "+err.Error())
-				return
-			}
-			addResults(items, "")
-		}()
-	}
-
-	wg.Wait()
-
-	ranked := rankAndDedupResults(all, meta)
-	counts := map[string]int{}
-	for _, r := range ranked {
-		counts[r.SourceGroup]++
-	}
-	return &SearchResponse{
-		Meta:         meta,
-		Results:      ranked,
-		SourceCounts: counts,
-		Warnings:     warnings,
-		ElapsedMs:    time.Since(start).Milliseconds(),
-	}
-}
-
-func searchSukebei(ctx context.Context, hc *http.Client, query string) ([]SearchResult, error) {
-	endpoint := "https://sukebei.nyaa.si/?page=rss&q=" + url.QueryEscape(strings.TrimSpace(query))
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", config.DefaultUserAgent)
-
-	resp, err := hc.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
-	if err != nil {
-		return nil, err
-	}
-	return parseSukebeiRSS(body)
-}
-
-func parseSukebeiRSS(body []byte) ([]SearchResult, error) {
-	var rss struct {
-		Channel struct {
-			Items []struct {
-				Title    string `xml:"title"`
-				PubDate  string `xml:"pubDate"`
-				Seeders  string `xml:"seeders"`
-				InfoHash string `xml:"infoHash"`
-				Size     string `xml:"size"`
-				Category string `xml:"category"`
-				Trusted  string `xml:"trusted"`
-			} `xml:"item"`
-		} `xml:"channel"`
-	}
-	if err := xml.Unmarshal(body, &rss); err != nil {
-		return nil, err
-	}
-	var out []SearchResult
-	for i, it := range rss.Channel.Items {
-		if i >= 40 {
-			break
-		}
-		hash := strings.ToLower(strings.TrimSpace(it.InfoHash))
-		if len(hash) < 32 {
-			continue
-		}
-		title := strings.TrimSpace(it.Title)
-		seeds, _ := strconv.Atoi(strings.TrimSpace(it.Seeders))
-		szBytes := parseSizeFromText("[" + strings.TrimSpace(it.Size) + "]")
-		szText := strings.TrimSpace(it.Size)
-		if szText == "" && szBytes > 0 {
-			szText = source.FormatSizeMB(szBytes)
-		}
-		var tags []string
-		if strings.EqualFold(strings.TrimSpace(it.Trusted), "yes") {
-			tags = append(tags, "可信源")
-		}
-		mag := fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", hash, url.QueryEscape(title))
-		out = append(out, SearchResult{
-			Kind:        "magnet",
-			Source:      "Sukebei",
-			SourceGroup: "sukebei",
-			Title:       title,
-			URL:         mag,
-			InfoHash:    hash,
-			SizeBytes:   szBytes,
-			SizeText:    szText,
-			Seeders:     seeds,
-			Tags:        tags,
-			PublishTime: formatShortDate(it.PubDate),
-		})
-	}
-	return out, nil
-}
+// expandAdultQueries / searchAdultAll / searchSukebei / searchTorrentsCSV 已拆分至 adult.go。
 
 // NewIPv4HTTPClient 创建强制走 IPv4 (tcp4) 的 HTTP 客户端，避免 R4S/OpenWrt 上 Cloudflare IPv6 超时问题。
 func NewIPv4HTTPClient(timeout time.Duration) *http.Client {
@@ -1776,9 +1540,10 @@ func rankAndDedupResults(raw []SearchResult, meta *MediaMeta) []SearchResult {
 	dedup := make(map[string]SearchResult, len(raw))
 	orderKeys := make([]string, 0, len(raw))
 
+	isAdult := meta != nil && meta.MediaType == "adult"
 	for idx, r := range raw {
-		// 过滤明显枪版（CAM/TS/TC）
-		if reCAMJunk.MatchString(r.Title) {
+		// 过滤明显枪版（CAM/TS/TC）；私密模式下不过滤（避免误杀 webcam/cam 类资源）
+		if !isAdult && reCAMJunk.MatchString(r.Title) {
 			continue
 		}
 		enrichResult(&r, meta)
@@ -1827,9 +1592,13 @@ func rankAndDedupResults(raw []SearchResult, meta *MediaMeta) []SearchResult {
 		}
 		return out[i].SizeBytes > out[j].SizeBytes
 	})
-	// 按来源分组配额均衡截断（每源保留前 40 条、总量上限 160），防止 PanSou 115/夸克结果数超过 80 条时把海盗湾/EZTV 全部挤掉
-	const maxPerSourceGroup = 40
-	const maxTotalResults = 160
+	// 按来源分组配额均衡截断，防止单一源结果数过多时把其他源全部挤掉
+	maxPerSourceGroup := 40
+	maxTotalResults := 160
+	if isAdult {
+		maxPerSourceGroup = 60
+		maxTotalResults = 200
+	}
 	groupCnt := map[string]int{}
 	balanced := make([]SearchResult, 0, len(out))
 	for _, r := range out {
@@ -1847,13 +1616,18 @@ func rankAndDedupResults(raw []SearchResult, meta *MediaMeta) []SearchResult {
 }
 
 func enrichResult(r *SearchResult, meta *MediaMeta) {
+	isAdult := meta != nil && meta.MediaType == "adult"
 	low := strings.ToLower(r.Title)
 	pts := 0
 	var tags []string
 	tags = append(tags, r.Tags...)
 
 	if r.Kind == "115" {
-		pts += 60
+		if isAdult {
+			pts += 42
+		} else {
+			pts += 60
+		}
 		tags = append(tags, "115 0秒秒存")
 	} else if r.Kind == "quark" {
 		pts += 58
@@ -1883,7 +1657,15 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 		tags = append(tags, "REMUX")
 		pts += 6
 	}
-	if strings.Contains(low, "中字") || strings.Contains(low, "国语") || strings.Contains(low, "双语") ||
+	if isAdult {
+		if reAdultCNSignal.MatchString(r.Title) {
+			tags = append(tags, "中文/中字")
+			pts += 28
+		} else if hasHan(r.Title) {
+			tags = append(tags, "含中文")
+			pts += 16
+		}
+	} else if strings.Contains(low, "中字") || strings.Contains(low, "国语") || strings.Contains(low, "双语") ||
 		strings.Contains(low, "简繁") || strings.Contains(low, "chs") || strings.Contains(low, "mandarin") {
 		tags = append(tags, "含中文/国语")
 		pts += 18
@@ -1905,21 +1687,32 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 			pts += 14
 		case r.Seeders >= 5:
 			pts += 7
-		case r.Seeders == 0 && !isVIP && (r.SourceGroup == "tpb" || r.SourceGroup == "eztv"):
+		case r.Seeders >= 1 && isAdult:
+			pts += 3
+		case r.Seeders == 0 && !isVIP && (r.SourceGroup == "tpb" || r.SourceGroup == "eztv" || (isAdult && (r.SourceGroup == "sukebei" || r.SourceGroup == "dht"))):
 			// TPB 新发 4K VIP 种子（cat=212/211）经常被 apibay 报 0 做种但实际秒离，仅对非 VIP 0 做种降权
 			pts -= 15
 		}
 	}
 
-	// 体积合理性权重：拦截 <300MB 疑似样片/假包；轻微降权 >65GB 蓝光原盘（Remux/WEB-DL 更适合 STRM）
+	// 体积合理性权重：拦截极小假包；私密模式下允许 80MB+ 短片与 >65GB 合集大包
 	if r.SizeBytes > 0 {
-		switch {
-		case r.SizeBytes < 300<<20:
-			pts -= 30
-		case r.SizeBytes > 65<<30:
-			pts -= 8
-		case r.SizeBytes >= 2<<30 && r.SizeBytes <= 35<<30:
-			pts += 8
+		if isAdult {
+			switch {
+			case r.SizeBytes < 30<<20:
+				pts -= 25
+			case r.SizeBytes >= 500<<20:
+				pts += 6
+			}
+		} else {
+			switch {
+			case r.SizeBytes < 300<<20:
+				pts -= 30
+			case r.SizeBytes > 65<<30:
+				pts -= 8
+			case r.SizeBytes >= 2<<30 && r.SizeBytes <= 35<<30:
+				pts += 8
+			}
 		}
 	}
 
