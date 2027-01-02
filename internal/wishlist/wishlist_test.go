@@ -335,3 +335,26 @@ func TestAdultSourceAndTitleFiltering(t *testing.T) {
 		t.Fatalf("normal 4K movie should pass filter")
 	}
 }
+
+func TestExpandAdultQueriesAndParseSukebeiRSS(t *testing.T) {
+	qs := expandAdultQueries("ssis001")
+	if len(qs) != 2 || qs[0] != "SSIS-001" || qs[1] != "SSIS001" {
+		t.Fatalf("expandAdultQueries(ssis001) = %v, want [SSIS-001 SSIS001]", qs)
+	}
+
+	rssXML := []byte(`<rss xmlns:nyaa="https://sukebei.nyaa.si/xmlns/nyaa" version="2.0"><channel><item>
+		<title>SSIS-001 4K UHD</title>
+		<pubDate>Fri, 01 Jan 2027 11:34:21 -0000</pubDate>
+		<nyaa:seeders>42</nyaa:seeders>
+		<nyaa:infoHash>d164601aa4d5847550f0424d46a0ae7aa260597d</nyaa:infoHash>
+		<nyaa:size>4.2 GiB</nyaa:size>
+		<nyaa:trusted>Yes</nyaa:trusted>
+	</item></channel></rss>`)
+	items, err := parseSukebeiRSS(rssXML)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("parseSukebeiRSS failed: items=%d err=%v", len(items), err)
+	}
+	if items[0].SourceGroup != "sukebei" || items[0].Seeders != 42 || items[0].SizeBytes < 4<<30 {
+		t.Fatalf("unexpected sukebei item: %+v", items[0])
+	}
+}

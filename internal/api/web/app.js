@@ -815,7 +815,10 @@
       .filter(({ t }) => (isQuark ? t.cloud === 'quark' : t.cloud !== 'quark'));
     if (!pool.length) return 0;
     if (!isQuark) {
-      if (mediaType === 'tv') {
+      if (mediaType === 'adult') {
+        const ad = pool.find(({ t }) => /xxx|adult|18\+|nsfw|私密/i.test((t.task_id || '') + ' ' + (t.label || '') + ' ' + (t.source_path || '')));
+        if (ad) return ad.i;
+      } else if (mediaType === 'tv') {
         const tv = pool.find(({ t }) => /tv|剧|综艺|动漫|anime/i.test((t.task_id || '') + ' ' + (t.label || '')));
         if (tv) return tv.i;
       } else if (mediaType === 'movie') {
@@ -929,7 +932,7 @@
 
     document.querySelectorAll('#wish-source-filters .pill').forEach(p => {
       const k = p.dataset.wsrc;
-      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑' };
+      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑', sukebei: 'Sukebei' };
       const cnt = k === 'all' ? results.length : (source_counts[k] || 0);
       p.textContent = `${baseLabels[k] || k} (${cnt})`;
       p.classList.toggle('active', k === wishSourceFilter);
@@ -938,8 +941,9 @@
     const visible = wishSourceFilter === 'all' ? results : results.filter(r => r.source_group === wishSourceFilter);
     $('wish-results-wrap').classList.remove('hidden');
 
+    const effectiveView = meta?.media_type === 'adult' ? 'list' : wishViewMode;
     document.querySelectorAll('#wish-view-toggle .pill').forEach(p => {
-      p.classList.toggle('active', p.dataset.wview === wishViewMode);
+      p.classList.toggle('active', p.dataset.wview === effectiveView);
     });
 
     const box = $('wish-results-list');
@@ -951,7 +955,7 @@
       return;
     }
 
-    if (wishViewMode === 'list') {
+    if (effectiveView === 'list') {
       wishSearchGroups = [];
       box.className = 'wish-results-list';
       $('wish-result-summary').textContent = `列表视图：显示 ${visible.length} 条原始资源（已过滤枪版，优先画质与秒存）`;
@@ -1125,6 +1129,7 @@
     tpb: '海盗湾',
     eztv: 'EZTV',
     mikan: '蜜柑',
+    sukebei: 'Sukebei',
     torznab: 'Torznab',
   };
 
