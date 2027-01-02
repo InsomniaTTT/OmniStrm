@@ -1067,7 +1067,6 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   flex-shrink: 0;
   overflow: hidden;
   background: var(--bg-subtle);
-  border-bottom: 2px solid var(--border);
   cursor: pointer;
 }
 .r4k-poster {

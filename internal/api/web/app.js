@@ -1373,17 +1373,8 @@
         ? `<span class="r4k-local-pill" title="本地疑似已有：${esc(g.existing_local.join('；'))}">已有</span>`
         : '';
 
-      let btnLabel;
-      if (g.resources.length > 1) {
-        btnLabel = g.hasQuark && !g.hasNonQuark
-          ? `秒存夸克 (${g.resources.length})`
-          : (hasInstant ? `秒存 / 离线 (${g.resources.length})` : `离线 115 (${g.resources.length})`);
-      } else {
-        btnLabel = g.hasQuark ? '秒存夸克' : (g.has115 ? '秒存 115' : '离线 115');
-      }
-
       return `<article class="r4k-card">
-        <div class="r4k-poster-wrap" ${openAttr}="${idx}" title="点击查看并选择具体资源">
+        <div class="r4k-poster-wrap" ${openAttr}="${idx}" title="点击海报选择具体资源入库">
           ${posterHTML}
           ${cornerRatingsHTML}
           ${countPill}
@@ -1393,11 +1384,6 @@
               <span class="r4k-movie-name" title="${esc(g.movie_title)}">${esc(g.movie_title)}</span>
               ${g.year ? `<span class="r4k-year">${esc(g.year)}</span>` : ''}
             </div>
-          </div>
-        </div>
-        <div class="r4k-body">
-          <div class="r4k-card-actions">
-            <button type="button" class="btn ${hasInstant ? 'primary' : 'ghost'} sm r4k-pick-btn" ${openAttr}="${idx}">${esc(btnLabel)}</button>
           </div>
         </div>
       </article>`;
