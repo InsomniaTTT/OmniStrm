@@ -1138,8 +1138,8 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 }
 .r4k-local-pill {
   position: absolute;
-  bottom: 7px;
-  left: 7px;
+  top: 33px;
+  right: 7px;
   padding: 2px 7px;
   border: 2px solid rgba(0, 0, 0, 0.55);
   font-size: 11px;
@@ -1148,10 +1148,19 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   background: #b45309;
   z-index: 2;
 }
+.r4k-poster-caption {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 28px 9px 8px;
+  background: linear-gradient(to top, rgba(8, 7, 6, 0.94) 0%, rgba(8, 7, 6, 0.72) 56%, transparent 100%);
+  z-index: 2;
+  pointer-events: none;
+}
 .r4k-body {
   min-width: 0;
-  flex: 1;
-  padding: 10px 11px 11px;
+  padding: 8px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -1164,18 +1173,21 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   gap: 6px;
 }
 .r4k-movie-name {
-  font-size: 14.5px;
+  font-size: 14px;
   font-weight: 800;
-  line-height: 1.3;
-  color: var(--text);
+  line-height: 1.28;
+  color: #fffdf8;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
 .r4k-year {
-  font-size: 12px;
-  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(242, 236, 225, 0.85);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.92);
   font-variant-numeric: tabular-nums;
   flex-shrink: 0;
 }

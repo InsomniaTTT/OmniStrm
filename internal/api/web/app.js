@@ -1373,10 +1373,6 @@
         ? `<span class="r4k-local-pill" title="本地疑似已有：${esc(g.existing_local.join('；'))}">已有</span>`
         : '';
 
-      const srcPills = g.source_groups.slice(0, 3).map(sg =>
-        `<span class="r4k-src-tag ${esc(sg)}">${esc(SHORT_SRC_LABEL[sg] || sg)}</span>`
-      ).join('');
-      const dateBit = g.latest_publish_time ? `<span>${esc(g.latest_publish_time.slice(5))}</span>` : '';
       let btnLabel;
       if (g.resources.length > 1) {
         btnLabel = g.hasQuark && !g.hasNonQuark
@@ -1392,16 +1388,14 @@
           ${cornerRatingsHTML}
           ${countPill}
           ${localPill}
+          <div class="r4k-poster-caption">
+            <div class="r4k-title-row">
+              <span class="r4k-movie-name" title="${esc(g.movie_title)}">${esc(g.movie_title)}</span>
+              ${g.year ? `<span class="r4k-year">${esc(g.year)}</span>` : ''}
+            </div>
+          </div>
         </div>
         <div class="r4k-body">
-          <div class="r4k-title-row">
-            <span class="r4k-movie-name" title="${esc(g.movie_title)}">${esc(g.movie_title)}</span>
-            ${g.year ? `<span class="r4k-year">${esc(g.year)}</span>` : ''}
-          </div>
-          <div class="r4k-spec-line">
-            ${srcPills}
-            ${dateBit}
-          </div>
           <div class="r4k-card-actions">
             <button type="button" class="btn ${hasInstant ? 'primary' : 'ghost'} sm r4k-pick-btn" ${openAttr}="${idx}">${esc(btnLabel)}</button>
           </div>
@@ -1444,7 +1438,7 @@
       if (yearScope === 'all') return true;
       const y = parseInt(it.year || '0', 10) || 0;
       if (yearScope === 'thisyear') return y >= curYear;
-      return y === 0 || y >= curYear - 1;
+      return y >= curYear - 1 || (y === 0 && !!it.douban_id);
     };
 
     const minRating = parseFloat($('r4k-min-rating')?.value || '0') || 0;

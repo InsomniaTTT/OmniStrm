@@ -313,3 +313,25 @@ func TestExternalRatings_IMDbDatasetAndRottenTomatoes(t *testing.T) {
 		t.Fatalf("parseRottenTomatoesSearchHTML failed: sc=%d pct=%q u=%q cert=%v hit=%v", sc, pct, u, cert, hit)
 	}
 }
+
+func TestAdultSourceAndTitleFiltering(t *testing.T) {
+	if !isBlockedAdultSource("plugin:u3c3") {
+		t.Fatalf("expected plugin:u3c3 to be blocked")
+	}
+	if isBlockedAdultSource("tg:QukanMovie") {
+		t.Fatalf("normal movie source should not be blocked")
+	}
+	for _, bad := range []string{
+		"SONE-412 4K 无码流出",
+		"FC2-PPV-4512345 2160p",
+		"韩国伦理片 2026 4K HDR",
+		"Brazzers.2026.2160p.XXX.MP4",
+	} {
+		if isLikely4KMovie(bad, bad, true) {
+			t.Fatalf("expected adult title %q to be rejected", bad)
+		}
+	}
+	if !isLikely4KMovie("Dune Part Two (2024) 2160p WEB-DL HDR", "", false) {
+		t.Fatalf("normal 4K movie should pass filter")
+	}
+}
