@@ -100,6 +100,7 @@ func NewIPv4HTTPClient(timeout time.Duration) *http.Client {
 		KeepAlive: 30 * time.Second,
 	}
 	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp4", addr)
 		},
@@ -1658,6 +1659,9 @@ func enrichResult(r *SearchResult, meta *MediaMeta) {
 		pts += 6
 	}
 	if isAdult {
+		if r.SourceGroup == "javdb" {
+			pts += 12
+		}
 		if reAdultCNSignal.MatchString(r.Title) {
 			tags = append(tags, "中文/中字")
 			pts += 28

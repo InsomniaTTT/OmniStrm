@@ -932,7 +932,7 @@
 
     document.querySelectorAll('#wish-source-filters .pill').forEach(p => {
       const k = p.dataset.wsrc;
-      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑', sukebei: 'Sukebei', dht: 'DHT 磁力' };
+      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑', javdb: 'JavDB', knaben: 'Knaben', sukebei: 'Sukebei', dht: 'DHT 磁力' };
       const cnt = k === 'all' ? results.length : (source_counts[k] || 0);
       p.textContent = `${baseLabels[k] || k} (${cnt})`;
       p.classList.toggle('active', k === wishSourceFilter);
@@ -1141,6 +1141,8 @@
     tpb: '海盗湾',
     eztv: 'EZTV',
     mikan: '蜜柑',
+    javdb: 'JavDB',
+    knaben: 'Knaben',
     sukebei: 'Sukebei',
     dht: 'DHT磁力',
     torznab: 'Torznab',

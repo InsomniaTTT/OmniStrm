@@ -632,6 +632,7 @@ func newHTTP1IPv4Client(timeout time.Duration) *http.Client {
 		KeepAlive: 30 * time.Second,
 	}
 	tr := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
 			return dialer.DialContext(ctx, "tcp4", addr)
 		},

@@ -1,19 +1,23 @@
 package wishlist
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/url"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"strm-gen/internal/cloud115"
 	"strm-gen/internal/config"
 	"strm-gen/internal/source"
 )
@@ -30,6 +34,16 @@ var (
 
 	reMainstreamMovieNoise = regexp.MustCompile(`(?i)国产电影|电影《|豆瓣|国粤语|国语配音|粤语配音|全\s*\d+\s*集|电视剧|短剧|真人秀|综艺|动画电影|央视|纪录片|系列合集|\d+部合集|高码率\s*DDP5\.1`)
 	reAdultCNSignal        = regexp.MustCompile(`(?i)中文字幕|中字|中文|国语|國語|国产|國產|麻豆|果冻|果凍|天美|星空|糖心|91大神|91cm|玩偶姐姐|无码|無碼|破解|流出|汉化|漢化|繁中|简中|簡中|字幕|极品|極品|自拍|探花|约炮|約炮|网曝|網曝|网红|網紅`)
+	reJavDBVideoLink       = regexp.MustCompile(`href="(/v/[A-Za-z0-9]+)"`)
+	reJavDBTitleTag        = regexp.MustCompile(`(?is)<title>\s*([^<]+?)\s*</title>`)
+	reJavDBCurrentTitle    = regexp.MustCompile(`(?is)<strong[^>]*class="[^"]*current-title[^"]*"[^>]*>(.*?)</strong>`)
+	reJavDBMagnetBlock     = regexp.MustCompile(`(?is)<div[^>]*class="[^"]*\bitem\b[^"]*"[^>]*data-type="magnet"[^>]*>(.*?)<div class="buttons">`)
+	reJavDBDataSize        = regexp.MustCompile(`data-size="(\d+)"`)
+	reJavDBDataDate        = regexp.MustCompile(`data-date="(\d{8})"`)
+	reJavDBMagnetHref      = regexp.MustCompile(`href="(magnet:\?xt=urn:btih:[^"]+)"`)
+	reJavDBMagnetName      = regexp.MustCompile(`(?is)<span[^>]*class="name"[^>]*>(.*?)</span>`)
+	reJavDBMagnetMeta      = regexp.MustCompile(`(?is)<span[^>]*class="meta"[^>]*>(.*?)</span>`)
+	reHTMLStrip            = regexp.MustCompile(`<[^>]+>`)
 )
 
 func init() {
@@ -206,7 +220,61 @@ func searchAdultAll(ctx context.Context, hc *http.Client, opts SearchOptions, st
 		}
 	}()
 
-	// 2. Torrents-CSV 全球 DHT JSON API（免反爬、含做种与体积、含大量中文合集与 4K 资源）
+	// 2. Knaben 多站聚合 JSON API（聚合 1337x / LimeTorrents / Sukebei / TPB / RuTracker 等，需走代理或直连可达）
+	knabenQueries := queries
+	if len(knabenQueries) > 2 {
+		knabenQueries = knabenQueries[:2]
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		var kWG sync.WaitGroup
+		var kMu sync.Mutex
+		var gotAny bool
+		var firstErr error
+		for _, kq := range knabenQueries {
+			kq := kq
+			kWG.Add(1)
+			go func() {
+				defer kWG.Done()
+				kCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				defer cancel()
+				items, err := searchKnaben(kCtx, hc, kq)
+				kMu.Lock()
+				if err != nil {
+					if firstErr == nil {
+						firstErr = err
+					}
+				} else if len(items) > 0 {
+					gotAny = true
+				}
+				kMu.Unlock()
+				if len(items) > 0 {
+					addResults(items, "")
+				}
+			}()
+		}
+		kWG.Wait()
+		if !gotAny && firstErr != nil {
+			addResults(nil, "Knaben: "+firstErr.Error())
+		}
+	}()
+
+	// 3. JavDB 中文番号/女优磁力库（含中文字幕/无码破解/高清精确标注，走 PassWall 代理毫秒级返回）
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		jCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		items, err := searchJavDB(jCtx, hc, queries[0])
+		if err != nil {
+			addResults(nil, "JavDB: "+err.Error())
+			return
+		}
+		addResults(items, "")
+	}()
+
+	// 4. Torrents-CSV 全球 DHT JSON API（免反爬、含做种与体积、含大量中文合集与 4K 资源）
 	dhtQueries := queries
 	if len(dhtQueries) > 3 {
 		dhtQueries = dhtQueries[:3]
@@ -538,4 +606,347 @@ func parseTorrentsCSVJSON(body []byte) ([]SearchResult, error) {
 		})
 	}
 	return out, nil
+}
+
+// searchKnaben 调用公开聚合磁力 JSON API（api.knaben.org/v1），一次请求即可聚合
+// 1337x / LimeTorrents / Sukebei / TPB / RuTracker 等多站中文与成人资源。
+func searchKnaben(ctx context.Context, hc *http.Client, query string) ([]SearchResult, error) {
+	payload, _ := json.Marshal(map[string]any{
+		"query":           strings.TrimSpace(query),
+		"size":            50,
+		"order_by":        "seeders",
+		"order_direction": "desc",
+		"hide_unsafe":     false,
+		"hide_xxx":        false,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.knaben.org/v1", bytes.NewReader(payload))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("User-Agent", config.DefaultUserAgent)
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	return parseKnabenJSON(body)
+}
+
+func parseKnabenJSON(body []byte) ([]SearchResult, error) {
+	var parsed struct {
+		Hits []struct {
+			Title        string `json:"title"`
+			Bytes        int64  `json:"bytes"`
+			Date         string `json:"date"`
+			Hash         string `json:"hash"`
+			MagnetURL    string `json:"magnetUrl"`
+			Seeders      int    `json:"seeders"`
+			Category     string `json:"category"`
+			CachedOrigin string `json:"cachedOrigin"`
+		} `json:"hits"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, err
+	}
+	out := make([]SearchResult, 0, len(parsed.Hits))
+	for _, it := range parsed.Hits {
+		title := strings.TrimSpace(it.Title)
+		if title == "" {
+			continue
+		}
+		// 过滤明显常规院线电影（如 Knaben LimeTorrents 中分类为 Movies 且无私密信号的常规片）
+		catLow := strings.ToLower(strings.TrimSpace(it.Category))
+		if (catLow == "movies" || strings.HasPrefix(catLow, "movies /") || strings.HasPrefix(catLow, "tv")) &&
+			!reAdultJunk.MatchString(title) && !reAdultCodeSep.MatchString(title) {
+			continue
+		}
+		if reMainstreamMovieNoise.MatchString(title) && !reAdultJunk.MatchString(title) {
+			continue
+		}
+
+		mag := strings.TrimSpace(it.MagnetURL)
+		hash := strings.ToLower(strings.TrimSpace(it.Hash))
+		if hash == "" && mag != "" {
+			hash = cloud115.ExtractInfoHash(mag)
+		}
+		if mag == "" && len(hash) >= 32 {
+			mag = fmt.Sprintf("magnet:?xt=urn:btih:%s&dn=%s", hash, url.QueryEscape(title))
+		}
+		if mag == "" || len(hash) < 32 {
+			continue
+		}
+		origin := strings.TrimSpace(it.CachedOrigin)
+		if idx := strings.IndexByte(origin, ' '); idx > 0 {
+			origin = origin[:idx]
+		}
+		srcName := "Knaben"
+		if origin != "" {
+			srcName = "Knaben·" + origin
+		}
+		szText := ""
+		if it.Bytes > 0 {
+			szText = source.FormatSizeMB(it.Bytes)
+		}
+		out = append(out, SearchResult{
+			Kind:        "magnet",
+			Source:      srcName,
+			SourceGroup: "knaben",
+			Title:       title,
+			URL:         mag,
+			InfoHash:    hash,
+			SizeBytes:   it.Bytes,
+			SizeText:    szText,
+			Seeders:     it.Seeders,
+			PublishTime: formatShortDate(it.Date),
+		})
+	}
+	return out, nil
+}
+
+// searchJavDB 检索 JavDB 中文番号与女优页面，并发拉取前 5 条作品详情页并提取高清/中文字幕/无码破解磁力。
+func searchJavDB(ctx context.Context, hc *http.Client, query string) ([]SearchResult, error) {
+	endpoint := "https://javdb.com/search?q=" + url.QueryEscape(strings.TrimSpace(query)) + "&f=all"
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", config.DefaultUserAgent)
+	req.Header.Set("Accept", "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8")
+	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8")
+	req.Header.Set("Cookie", "over18=1; locale=zh")
+
+	resp, err := hc.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		// JavDB 对匿名出口 IP 有访客查询配额限制（返回 401 login_required），静默跳过不刷告警
+		return nil, nil
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	links := parseJavDBSearchLinks(string(body), 5)
+	if len(links) == 0 {
+		return nil, nil
+	}
+
+	var (
+		mu  sync.Mutex
+		out []SearchResult
+		wg  sync.WaitGroup
+	)
+	for _, path := range links {
+		path := path
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			dCtx, cancel := context.WithTimeout(ctx, 7*time.Second)
+			defer cancel()
+			dReq, err := http.NewRequestWithContext(dCtx, http.MethodGet, "https://javdb.com"+path, nil)
+			if err != nil {
+				return
+			}
+			dReq.Header.Set("User-Agent", config.DefaultUserAgent)
+			dReq.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8")
+			dResp, err := hc.Do(dReq)
+			if err != nil {
+				return
+			}
+			defer func() { _ = dResp.Body.Close() }()
+			if dResp.StatusCode != http.StatusOK {
+				return
+			}
+			dBody, err := io.ReadAll(io.LimitReader(dResp.Body, 2<<20))
+			if err != nil {
+				return
+			}
+			items := parseJavDBDetailPage(string(dBody), 4)
+			if len(items) > 0 {
+				mu.Lock()
+				out = append(out, items...)
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return out, nil
+}
+
+func parseJavDBSearchLinks(pageHTML string, limit int) []string {
+	matches := reJavDBVideoLink.FindAllStringSubmatch(pageHTML, -1)
+	seen := map[string]bool{}
+	var out []string
+	for _, m := range matches {
+		if len(m) != 2 {
+			continue
+		}
+		p := m[1]
+		if seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func parseJavDBDetailPage(pageHTML string, maxMagnets int) []SearchResult {
+	code := ""
+	pageTitle := ""
+	if m := reJavDBTitleTag.FindStringSubmatch(pageHTML); len(m) == 2 {
+		t := strings.TrimSpace(html.UnescapeString(m[1]))
+		if idx := strings.Index(t, "|"); idx > 0 {
+			t = strings.TrimSpace(t[:idx])
+		}
+		pageTitle = t
+		fields := strings.Fields(t)
+		if len(fields) > 0 && (strings.Contains(fields[0], "-") || reAdultCodeSep.MatchString(fields[0])) {
+			code = strings.ToUpper(fields[0])
+		}
+	}
+	cnTitle := ""
+	if m := reJavDBCurrentTitle.FindStringSubmatch(pageHTML); len(m) == 2 {
+		cnTitle = strings.TrimSpace(html.UnescapeString(reHTMLStrip.ReplaceAllString(m[1], "")))
+	}
+	displayBase := cnTitle
+	if displayBase == "" {
+		displayBase = pageTitle
+	}
+	if code != "" && !strings.Contains(strings.ToUpper(displayBase), code) {
+		displayBase = strings.TrimSpace(code + " " + displayBase)
+	}
+	if len([]rune(displayBase)) > 88 {
+		displayBase = string([]rune(displayBase)[:88]) + "…"
+	}
+
+	blocks := reJavDBMagnetBlock.FindAllStringSubmatch(pageHTML, -1)
+	if len(blocks) == 0 {
+		return nil
+	}
+	type cand struct {
+		res  SearchResult
+		rank int
+	}
+	var cands []cand
+	seenHash := map[string]bool{}
+	for _, blk := range blocks {
+		full := blk[0]
+		hm := reJavDBMagnetHref.FindStringSubmatch(full)
+		if len(hm) != 2 {
+			continue
+		}
+		mag := html.UnescapeString(strings.TrimSpace(hm[1]))
+		hash := cloud115.ExtractInfoHash(mag)
+		if len(hash) < 32 || seenHash[hash] {
+			continue
+		}
+		seenHash[hash] = true
+
+		magName := ""
+		if nm := reJavDBMagnetName.FindStringSubmatch(full); len(nm) == 2 {
+			magName = strings.TrimSpace(html.UnescapeString(reHTMLStrip.ReplaceAllString(nm[1], "")))
+		}
+		var szBytes int64
+		if sm := reJavDBDataSize.FindStringSubmatch(full); len(sm) == 2 {
+			if mb, err := strconv.ParseInt(sm[1], 10, 64); err == nil && mb > 0 {
+				szBytes = mb << 20
+			}
+		}
+		szText := ""
+		if mm := reJavDBMagnetMeta.FindStringSubmatch(full); len(mm) == 2 {
+			metaTxt := strings.TrimSpace(html.UnescapeString(reHTMLStrip.ReplaceAllString(mm[1], "")))
+			if parsed := parseSizeFromText("[" + metaTxt + "]"); parsed > 0 {
+				szBytes = parsed
+			}
+		}
+		if szBytes > 0 {
+			szText = source.FormatSizeMB(szBytes)
+		}
+		pub := ""
+		if dm := reJavDBDataDate.FindStringSubmatch(full); len(dm) == 2 && len(dm[1]) == 8 {
+			pub = dm[1][:4] + "-" + dm[1][4:6] + "-" + dm[1][6:8]
+		}
+
+		hasSub := strings.Contains(full, ">字幕<") || strings.Contains(strings.ToUpper(magName), "-C") || strings.Contains(magName, "中字")
+		hasHD := strings.Contains(full, ">高清<")
+		hasUncens := strings.Contains(magName, "无码") || strings.Contains(magName, "無碼") || strings.Contains(strings.ToUpper(magName), "-UC")
+
+		var tags []string
+		rank := 0
+		prefixTags := ""
+		if hasSub {
+			tags = append(tags, "中文字幕")
+			prefixTags += "[中文字幕]"
+			rank += 40
+		}
+		if hasUncens {
+			tags = append(tags, "无码破解")
+			prefixTags += "[无码破解]"
+			rank += 25
+		}
+		if hasHD {
+			tags = append(tags, "高清")
+			rank += 15
+		}
+		quality := ""
+		if hasHD {
+			quality = "1080P"
+		}
+		title := displayBase
+		if prefixTags != "" {
+			title = prefixTags + " " + title
+		}
+		if magName != "" {
+			title = title + " · " + magName
+		}
+
+		cands = append(cands, cand{
+			rank: rank,
+			res: SearchResult{
+				Kind:        "magnet",
+				Source:      "JavDB",
+				SourceGroup: "javdb",
+				Title:       strings.TrimSpace(title),
+				URL:         mag,
+				InfoHash:    hash,
+				SizeBytes:   szBytes,
+				SizeText:    szText,
+				Quality:     quality,
+				Tags:        tags,
+				PublishTime: pub,
+			},
+		})
+	}
+	sort.SliceStable(cands, func(i, j int) bool {
+		if cands[i].rank != cands[j].rank {
+			return cands[i].rank > cands[j].rank
+		}
+		return cands[i].res.SizeBytes > cands[j].res.SizeBytes
+	})
+	if maxMagnets > 0 && len(cands) > maxMagnets {
+		cands = cands[:maxMagnets]
+	}
+	out := make([]SearchResult, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, c.res)
+	}
+	return out
 }

@@ -406,4 +406,31 @@ func TestExpandAdultQueriesAndParseSukebeiRSS(t *testing.T) {
 	if len(ranked) != 2 || ranked[0].SourceGroup != "sukebei" {
 		t.Fatalf("expected Chinese adult cam result to be preserved and ranked #1, got %+v", ranked)
 	}
+
+	// 验证 Knaben JSON 解析（自动跳过普通 Movies，保留成人/国产磁力）
+	knabenJSON := []byte(`{"hits":[
+		{"title":"蜘蛛侠：英雄无归[中文字幕] 2021 2160p","bytes":20000000000,"date":"2024-09-25T22:10:24+00:00","hash":"8c16bf4558310f5a27bceda8d7db7ce8210103b9","seeders":100,"category":"Movies","cachedOrigin":"LimeTorrents"},
+		{"title":"蜜桃传媒国产AV剧情新作","bytes":502949472,"date":"2026-09-25T13:43:52+00:00","hash":"EEBD5C801C6862EEE3D2764472C3944728447692","seeders":24,"category":"Other","cachedOrigin":"LimeTorrents"}
+	]}`)
+	kItems, err := parseKnabenJSON(knabenJSON)
+	if err != nil || len(kItems) != 1 || kItems[0].SourceGroup != "knaben" || kItems[0].Seeders != 24 {
+		t.Fatalf("parseKnabenJSON failed: items=%+v err=%v", kItems, err)
+	}
+
+	// 验证 JavDB 搜索页与详情页解析（优先中文字幕 + 无码破解）
+	jLinks := parseJavDBSearchLinks(`<a href="/v/ZY5eq">1</a><a href="/v/ZY5eq">dup</a><a href="/v/4vQJb">2</a>`, 5)
+	if len(jLinks) != 2 || jLinks[0] != "/v/ZY5eq" || jLinks[1] != "/v/4vQJb" {
+		t.Fatalf("parseJavDBSearchLinks failed: %v", jLinks)
+	}
+	jDetail := `<title> SSIS-001 テスト | JavDB </title><strong class="current-title">三上悠亞 中文標題</strong>
+		<div class="item odd" data-rank="0" data-type="magnet" data-size="6480" data-date="20231118">
+			<a href="magnet:?xt=urn:btih:fcef4eb87ac04a85c5285f8377b2856e9e40b9f1&amp;dn=SSIS-001-UC">
+			<span class="name">SSIS-001-UC.torrent.无码破解</span>
+			<span class="tag">高清</span><span class="tag">字幕</span>
+			<span class="meta">6.33GB, 1個文件</span></a>
+		<div class="buttons"></div>`
+	jItems := parseJavDBDetailPage(jDetail, 4)
+	if len(jItems) != 1 || jItems[0].SourceGroup != "javdb" || jItems[0].PublishTime != "2023-11-18" || jItems[0].SizeBytes < 6<<30 {
+		t.Fatalf("parseJavDBDetailPage failed: %+v", jItems)
+	}
 }
