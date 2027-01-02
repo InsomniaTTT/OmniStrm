@@ -1,6 +1,8 @@
 package tvbox
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -53,5 +55,34 @@ func TestPlayHMACSignAndVerify(t *testing.T) {
 	}
 	if VerifyPlayParams("secret123", "mdzy", "92178", 4, sig) {
 		t.Fatalf("tampered epIdx accepted!")
+	}
+}
+
+func TestPrivateVodSecurityAndSaveStrm(t *testing.T) {
+	for _, bad := range []string{
+		"http://127.0.0.1:8080/a.m3u8",
+		"http://192.168.1.1/a.m3u8",
+		"http://localhost/test.m3u8",
+		"file:///etc/passwd",
+	} {
+		if err := ValidatePublicHTTPURL(bad); err == nil {
+			t.Fatalf("expected SSRF url %q to be rejected", bad)
+		}
+	}
+	if err := ValidatePublicHTTPURL("https://cdn.example.com/hls/index.m3u8"); err != nil {
+		t.Fatalf("expected public url to pass: %v", err)
+	}
+
+	tmp := t.TempDir()
+	out, err := SavePrivateStrm(tmp, "测试:片名/2026*4K", "https://cdn.example.com/hls/index.m3u8")
+	if err != nil {
+		t.Fatalf("SavePrivateStrm error: %v", err)
+	}
+	if filepath.Dir(out) != tmp || !strings.HasSuffix(out, ".strm") {
+		t.Fatalf("unexpected strm path: %s", out)
+	}
+	raw, err := os.ReadFile(out)
+	if err != nil || strings.TrimSpace(string(raw)) != "https://cdn.example.com/hls/index.m3u8" {
+		t.Fatalf("unexpected strm content: %q err=%v", string(raw), err)
 	}
 }

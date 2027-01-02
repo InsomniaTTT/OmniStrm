@@ -1211,6 +1211,7 @@ button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .r4k-src-tag.tpb,
 .r4k-src-tag.eztv,
 .r4k-src-tag.mikan,
+.r4k-src-tag.adult_vod,
 .r4k-src-tag.javdb { background: var(--green-soft); color: var(--green); }
 .r4k-src-tag.knaben,
 .r4k-src-tag.sukebei,

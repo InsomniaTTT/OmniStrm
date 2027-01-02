@@ -265,11 +265,13 @@ type EmbyConfig struct {
 
 // WishlistConfig 描述许愿中心的多源搜索与 115/夸克 离线秒存扩展配置。
 type WishlistConfig struct {
-	PanSouURL   string `yaml:"pansou_url,omitempty" json:"pansou_url,omitempty"`     // 本地 PanSou 服务地址，如 http://192.168.1.10:8888
-	Cookie115   string `yaml:"cookie_115,omitempty" json:"cookie_115,omitempty"`     // 可选独立 115 Cookie；留空时自动复用 Alist 115 Cloud 登录态
-	QuarkCookie string `yaml:"quark_cookie,omitempty" json:"quark_cookie,omitempty"` // 可选夸克网页 Cookie，用于许愿中心 0 秒秒存 pan.quark.cn 4K 分享链
-	TorznabURL  string `yaml:"torznab_url,omitempty" json:"torznab_url,omitempty"`   // 可选 Prowlarr/Jackett Torznab 聚合搜索 URL
-	TorznabKey  string `yaml:"torznab_key,omitempty" json:"torznab_key,omitempty"`   // 可选 Torznab API Key
+	PanSouURL     string      `yaml:"pansou_url,omitempty" json:"pansou_url,omitempty"`           // 本地 PanSou 服务地址，如 http://192.168.1.10:8888
+	Cookie115     string      `yaml:"cookie_115,omitempty" json:"cookie_115,omitempty"`           // 可选独立 115 Cookie；留空时自动复用 Alist 115 Cloud 登录态
+	QuarkCookie   string      `yaml:"quark_cookie,omitempty" json:"quark_cookie,omitempty"`       // 可选夸克网页 Cookie，用于许愿中心 0 秒秒存 pan.quark.cn 4K 分享链
+	TorznabURL    string      `yaml:"torznab_url,omitempty" json:"torznab_url,omitempty"`         // 可选 Prowlarr/Jackett Torznab 聚合搜索 URL
+	TorznabKey    string      `yaml:"torznab_key,omitempty" json:"torznab_key,omitempty"`         // 可选 Torznab API Key
+	AdultVODSites []TVBoxSite `yaml:"adult_vod_sites,omitempty" json:"adult_vod_sites,omitempty"` // 用户自定义的私密在线源（标准苹果CMS/TVBox JSON 接口，完全独立于 reality TV）
+	AdultVODDir   string      `yaml:"adult_vod_dir,omitempty" json:"adult_vod_dir,omitempty"`     // 按需保存私密 .strm 的本地目录（留空自动匹配私密任务目录）
 }
 
 // SubtitleGlobalConfig 描述全局在线字幕源（迅雷免配置特征码源 + 可选 Assrt 二级源）与防风控限速参数。

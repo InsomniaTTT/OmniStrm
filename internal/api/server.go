@@ -121,6 +121,11 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/wish/{id}/retry", s.requireAuth(s.wishRetry))
 	s.mux.HandleFunc("PUT /api/wish/{id}/follow", s.requireAuth(s.wishSetFollow))
 	s.mux.HandleFunc("POST /api/wish/follow-now", s.requireAuth(s.wishFollowNow))
+	s.mux.HandleFunc("POST /api/adult-vod/test", s.requireAuth(s.adultVodTest))
+	s.mux.HandleFunc("POST /api/adult-vod/import", s.requireAuth(s.adultVodImport))
+	s.mux.HandleFunc("POST /api/adult-vod/preview", s.requireAuth(s.adultVodPreview))
+	s.mux.HandleFunc("GET /api/adult-vod/m3u8", s.requireAuth(s.adultVodServeM3U8))
+	s.mux.HandleFunc("POST /api/adult-vod/save-strm", s.requireAuth(s.adultVodSaveStrm))
 	s.mux.HandleFunc("GET /api/quark/status", s.requireAuth(s.quarkStatus))
 	s.mux.HandleFunc("GET /api/quark/stream/stats", s.requireAuth(s.quarkStreamStats))
 	s.mux.HandleFunc("POST /api/quark/qr/start", s.requireAuth(s.quarkQRStart))
@@ -468,7 +473,7 @@ func (s *Server) wishSearch(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 35*time.Second)
 	defer cancel()
-	res := s.app.Wishlist().Search(ctx, req.Query, req.Category)
+	res := s.wishSearchWithPrivateVOD(ctx, req.Query, req.Category)
 	writeJSON(w, http.StatusOK, res)
 }
 

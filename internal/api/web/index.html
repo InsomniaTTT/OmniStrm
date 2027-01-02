@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover">
   <title>OmniStrm · 媒体发现与 STRM 控制台</title>
   <link rel="icon" type="image/png" href="/favicon.png">
-  <link rel="stylesheet" href="/styles.css?v=5.9.2">
+  <link rel="stylesheet" href="/styles.css?v=5.10.0">
 </head>
 <body>
   <!-- 引导初始化 / 登录页面 -->
@@ -260,6 +260,7 @@
                 <button type="button" class="pill" data-wsrc="tpb">海盗湾</button>
                 <button type="button" class="pill" data-wsrc="eztv">EZTV</button>
                 <button type="button" class="pill" data-wsrc="mikan">蜜柑</button>
+                <button type="button" class="pill" data-wsrc="adult_vod">在线源</button>
                 <button type="button" class="pill" data-wsrc="javdb">JavDB</button>
                 <button type="button" class="pill" data-wsrc="knaben">Knaben</button>
                 <button type="button" class="pill" data-wsrc="sukebei">Sukebei</button>
@@ -632,6 +633,42 @@
                   <button type="button" class="toggle-vis" data-target="wish-torznab-key">显示</button>
                 </div>
               </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-head">
+              <div>
+                <h3><span class="dot dot-tree"></span>私密在线源（自定义苹果CMS / TVBox JSON）</h3>
+                <p class="muted">完全独立于综艺追剧与消息推送：搜到后可在浏览器内直接去广告预览，喜欢的再按需存 <code>.strm</code> 到私密目录</p>
+              </div>
+            </div>
+            <div class="form-grid">
+              <div class="field full">
+                <label for="wish-adult-vod-dir">私密 .strm 保存目录（可选）</label>
+                <input id="wish-adult-vod-dir" placeholder="留空自动匹配现有私密任务目录（如 /data/strm/xxx）">
+              </div>
+              <div class="field">
+                <label for="adult-vod-name">接口名称</label>
+                <input id="adult-vod-name" placeholder="例如：自用源 1（留空自动取域名）">
+              </div>
+              <div class="field">
+                <label for="adult-vod-api">苹果CMS JSON 接口地址</label>
+                <div class="input-with-action">
+                  <input id="adult-vod-api" placeholder="https://example.com/api.php/provide/vod/">
+                  <button type="button" class="btn primary sm" id="btn-adult-vod-add">测试并添加</button>
+                </div>
+              </div>
+              <div class="field full">
+                <label for="adult-vod-import-url">或一键导入 TVBox JSON 配置链接（自动提取 type=1 的苹果CMS源）</label>
+                <div class="input-with-action">
+                  <input id="adult-vod-import-url" placeholder="https://.../tvbox.json">
+                  <button type="button" class="btn ghost sm" id="btn-adult-vod-import">导入 JSON</button>
+                </div>
+              </div>
+            </div>
+            <div id="adult-vod-sites-list" class="tvbox-sites-list" style="margin-top:12px">
+              <div class="muted" style="font-size:12.5px">暂未添加私密在线源。</div>
             </div>
           </div>
 
@@ -1533,6 +1570,6 @@
   </template>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/app.js?v=5.9.2"></script>
+  <script src="/app.js?v=5.10.0"></script>
 </body>
 </html>

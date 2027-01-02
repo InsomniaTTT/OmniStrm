@@ -23,27 +23,35 @@ import (
 	"strm-gen/internal/source"
 )
 
-// SearchResult 描述聚合搜种返回的单条资源候选（支持 115 分享秒存、夸克 4K 秒存、磁力离线、电驴离线），
+// SearchEpisode 描述在线点播源的单集/线路条目（仅用于私密自定义在线源预览与按需保存）。
+type SearchEpisode struct {
+	Index int    `json:"index"`
+	Name  string `json:"name"`
+	URL   string `json:"url"`
+}
+
+// SearchResult 描述聚合搜种返回的单条资源候选（支持 115 分享秒存、夸克 4K 秒存、磁力离线、电驴离线、自定义在线源），
 // 并附带规范片名、年份、豆瓣评分与海报，支持前端按同一影片合并成海报墙展示。
 type SearchResult struct {
-	ID            string   `json:"id"`
-	Kind          string   `json:"kind"` // "115" | "quark" | "magnet" | "ed2k"
-	Source        string   `json:"source"`
-	SourceGroup   string   `json:"source_group"` // "pan115" | "quark" | "cn_magnet" | "tpb" | "eztv" | "mikan" | "torznab"
-	Title         string   `json:"title"`
-	MovieTitle    string   `json:"movie_title,omitempty"`
-	OriginalTitle string   `json:"original_title,omitempty"`
-	Year          string   `json:"year,omitempty"`
-	URL           string   `json:"url"`
-	Password      string   `json:"password,omitempty"`
-	InfoHash      string   `json:"info_hash,omitempty"`
-	SizeBytes     int64    `json:"size_bytes,omitempty"`
-	SizeText      string   `json:"size_text,omitempty"`
-	Seeders       int      `json:"seeders,omitempty"`
-	Quality       string   `json:"quality,omitempty"` // "4K" | "1080P" | "720P" | ""
-	Tags          []string `json:"tags,omitempty"`
-	PublishTime   string   `json:"publish_time,omitempty"`
-	Score         int      `json:"score"`
+	ID            string          `json:"id"`
+	Kind          string          `json:"kind"` // "115" | "quark" | "magnet" | "ed2k" | "vod"
+	Source        string          `json:"source"`
+	SourceGroup   string          `json:"source_group"` // "pan115" | "quark" | "cn_magnet" | "tpb" | "eztv" | "mikan" | "torznab" | "adult_vod"
+	Title         string          `json:"title"`
+	MovieTitle    string          `json:"movie_title,omitempty"`
+	OriginalTitle string          `json:"original_title,omitempty"`
+	Year          string          `json:"year,omitempty"`
+	URL           string          `json:"url"`
+	Password      string          `json:"password,omitempty"`
+	InfoHash      string          `json:"info_hash,omitempty"`
+	SizeBytes     int64           `json:"size_bytes,omitempty"`
+	SizeText      string          `json:"size_text,omitempty"`
+	Seeders       int             `json:"seeders,omitempty"`
+	Quality       string          `json:"quality,omitempty"` // "4K" | "1080P" | "720P" | ""
+	Tags          []string        `json:"tags,omitempty"`
+	PublishTime   string          `json:"publish_time,omitempty"`
+	Score         int             `json:"score"`
+	Episodes      []SearchEpisode `json:"episodes,omitempty"`
 
 	DoubanID      string   `json:"douban_id,omitempty"`
 	DoubanRating  float64  `json:"douban_rating,omitempty"`

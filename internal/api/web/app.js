@@ -273,6 +273,8 @@
     $('wish-quark-cookie').value = config.wishlist?.quark_cookie || '';
     $('wish-torznab-url').value = config.wishlist?.torznab_url || '';
     $('wish-torznab-key').value = config.wishlist?.torznab_key || '';
+    if ($('wish-adult-vod-dir')) $('wish-adult-vod-dir').value = config.wishlist?.adult_vod_dir || '';
+    renderAdultVodSites();
     $('emby-url').value = config.emby?.url || '';
     $('emby-key').value = config.emby?.api_key || '';
 
@@ -918,6 +920,12 @@
       ? `<div class="muted" style="font-size:11.5px;margin-top:2px">部分源提示：${esc(warnings.join(' · '))}</div>`
       : '';
 
+    const isAdult = meta?.media_type === 'adult';
+    const hasAdultVodSites = (config?.wishlist?.adult_vod_sites || []).some(s => s.enabled && s.api);
+    const adultVodHintHTML = (isAdult && !hasAdultVodSites)
+      ? `<div class="muted" style="font-size:11.5px;margin-top:3px">想直接浏览器内在线试播？<a href="#" id="link-goto-adult-vod-cfg" style="color:var(--accent)">点此前往「系统设置 → 搜种 &amp; 字幕」添加自定义私密在线源 →</a></div>`
+      : '';
+
     metaEl.innerHTML = `
       <div class="wish-meta-top">
         <strong>${esc(titleLine || meta?.query || '')}</strong>
@@ -925,21 +933,30 @@
         <span class="muted" style="font-size:12px;margin-left:auto">${(elapsed_ms / 1000).toFixed(1)}s · ${results.length} 条</span>
       </div>
       ${fuzzyHTML}
+      ${adultVodHintHTML}
       ${existHTML}
       ${warnHTML}
     `;
     metaEl.classList.remove('hidden');
+    const gotoVodLink = $('link-goto-adult-vod-cfg');
+    if (gotoVodLink) {
+      gotoVodLink.onclick = ev => {
+        ev.preventDefault();
+        switchView('settings');
+        switchSettingsTab('search');
+        setTimeout(() => $('adult-vod-api')?.focus(), 120);
+      };
+    }
 
     document.querySelectorAll('#wish-source-filters .pill').forEach(p => {
       const k = p.dataset.wsrc;
-      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑', javdb: 'JavDB', knaben: 'Knaben', sukebei: 'Sukebei', dht: 'DHT 磁力' };
+      const baseLabels = { all: '全部', pan115: '115 秒存', quark: '夸克 4K', cn_magnet: '中文磁力', tpb: '海盗湾', eztv: 'EZTV', mikan: '蜜柑', adult_vod: '在线源', javdb: 'JavDB', knaben: 'Knaben', sukebei: 'Sukebei', dht: 'DHT 磁力' };
       const cnt = k === 'all' ? results.length : (source_counts[k] || 0);
       p.textContent = `${baseLabels[k] || k} (${cnt})`;
       p.classList.toggle('active', k === wishSourceFilter);
       p.classList.toggle('hidden', k !== 'all' && cnt === 0 && k !== wishSourceFilter);
     });
 
-    const isAdult = meta?.media_type === 'adult';
     const cnOnlyBtn = $('btn-wish-cn-only');
     if (cnOnlyBtn) {
       cnOnlyBtn.classList.toggle('hidden', !isAdult);
@@ -972,9 +989,10 @@
       $('wish-result-summary').textContent = `列表视图：显示 ${visible.length} 条原始资源（已过滤枪版，优先画质与秒存）`;
       const mediaHint = meta?.media_type || $('wish-cat')?.value || 'all';
       box.innerHTML = visible.map(r => {
+        const isVod = r.kind === 'vod';
         const is115 = r.kind === '115';
         const isQuark = r.kind === 'quark';
-        const isInstant = is115 || isQuark;
+        const isInstant = is115 || isQuark || isVod;
         const actionLabel = isQuark ? '秒存夸克' : (is115 ? '秒存 115' : '离线 115');
         const specBits = [];
         if (r.quality) specBits.push(r.quality);
@@ -986,6 +1004,13 @@
           if (specBits.length >= 5) break;
         }
         if (r.publish_time) specBits.push(r.publish_time.slice(5));
+        const actionsHTML = isVod
+          ? `<button type="button" class="btn primary sm" data-wish-vod-play="${esc(r.id)}">▶ 预览播放</button>
+             <button type="button" class="btn ghost sm" data-wish-vod-save="${esc(r.id)}" title="保存 .strm 到私密目录（不触发推送）">存 .strm</button>
+             <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制播放地址">复制</button>`
+          : `${buildItemTargetSelectHTML(r.kind, mediaHint)}
+             <button type="button" class="btn ${isInstant ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
+             <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制链接">复制</button>`;
         return `<div class="wish-res-item ${isInstant ? 'is-115' : ''}">
           <div class="wish-res-main">
             <div class="wish-res-title">${esc(r.title)}</div>
@@ -995,9 +1020,7 @@
             </div>
           </div>
           <div class="wish-res-actions">
-            ${buildItemTargetSelectHTML(r.kind, mediaHint)}
-            <button type="button" class="btn ${isInstant ? 'primary' : 'ghost'} sm" data-wish-pick="${esc(r.id)}">${actionLabel}</button>
-            <button type="button" class="btn ghost sm" data-wish-copy="${esc(r.id)}" title="复制链接">复制</button>
+            ${actionsHTML}
           </div>
         </div>`;
       }).join('');
@@ -1141,6 +1164,7 @@
     tpb: '海盗湾',
     eztv: 'EZTV',
     mikan: '蜜柑',
+    adult_vod: '在线源',
     javdb: 'JavDB',
     knaben: 'Knaben',
     sukebei: 'Sukebei',
@@ -2035,11 +2059,13 @@
           local_path_prefix: $('delsync-local-prefix').value.trim() || '/data/strm',
         };
         next.wishlist = {
+          ...(next.wishlist || {}),
           pansou_url: $('wish-pansou-url').value.trim(),
           cookie_115: $('wish-cookie115').value.trim(),
           quark_cookie: $('wish-quark-cookie').value.trim(),
           torznab_url: $('wish-torznab-url').value.trim(),
           torznab_key: $('wish-torznab-key').value.trim(),
+          adult_vod_dir: $('wish-adult-vod-dir') ? $('wish-adult-vod-dir').value.trim() : (next.wishlist?.adult_vod_dir || ''),
         };
         const minR = parseFloat($('daily4k-min-rating').value);
         next.notify = {
@@ -2358,9 +2384,32 @@
     }
     const btn = e.target.closest('button');
     if (!btn || !wishSearchData) return;
-    const { wishPick, wishCopy } = btn.dataset;
-    const item = (wishSearchData.results || []).find(r => r.id === (wishPick || wishCopy));
+    const { wishPick, wishCopy, wishVodPlay, wishVodSave } = btn.dataset;
+    const item = (wishSearchData.results || []).find(r => r.id === (wishPick || wishCopy || wishVodPlay || wishVodSave));
     if (!item) return;
+
+    if (wishVodPlay) {
+      openAdultVodPreview(item);
+      return;
+    }
+    if (wishVodSave) {
+      btn.disabled = true;
+      const oldTxt = btn.textContent;
+      btn.textContent = '保存中…';
+      try {
+        const res = await api('/api/adult-vod/save-strm', {
+          method: 'POST',
+          body: JSON.stringify({ title: item.title, url: item.url }),
+        });
+        toast(`已保存 .strm 到私密目录：${res.path}`);
+        btn.textContent = '已存 ✓';
+      } catch (err) {
+        toast('保存失败：' + err.message, true);
+        btn.disabled = false;
+        btn.textContent = oldTxt;
+      }
+      return;
+    }
 
     if (wishCopy) {
       try {
@@ -3545,6 +3594,257 @@
     }
   }
 
+  function renderAdultVodSites() {
+    const box = $('adult-vod-sites-list');
+    if (!box) return;
+    const sites = config?.wishlist?.adult_vod_sites || [];
+    if (!sites.length) {
+      box.innerHTML = '<div class="muted" style="font-size:12.5px">暂未添加私密在线源。可在上方自行填写标准苹果CMS JSON 接口或导入 TVBox JSON 链接。</div>';
+      return;
+    }
+    box.innerHTML = sites.map((s, idx) => `<div class="tvbox-site-row">
+      <label class="checkbox-inline" style="min-width:120px">
+        <input type="checkbox" data-avod-toggle="${idx}" ${s.enabled ? 'checked' : ''}>
+        <strong>${esc(s.name || s.key)}</strong>
+      </label>
+      <code class="tvbox-site-api">${esc(s.api)}</code>
+      <button type="button" class="btn ghost sm" data-avod-test="${idx}">测试</button>
+      <button type="button" class="btn danger sm" data-avod-del="${idx}">删除</button>
+    </div>`).join('');
+  }
+
+  if ($('btn-adult-vod-add')) {
+    $('btn-adult-vod-add').onclick = async () => {
+      const apiURL = ($('adult-vod-api')?.value || '').trim();
+      let name = ($('adult-vod-name')?.value || '').trim();
+      if (!apiURL) {
+        toast('请填写苹果CMS JSON 接口地址（如 https://.../api.php/provide/vod/）', true);
+        return;
+      }
+      const btn = $('btn-adult-vod-add');
+      btn.disabled = true;
+      btn.textContent = '测试中…';
+      try {
+        const res = await api('/api/adult-vod/test', {
+          method: 'POST',
+          body: JSON.stringify({ key: 'avod', name: name || '自定义源', api: apiURL, enabled: true }),
+        });
+        if (!name) {
+          try { name = new URL(apiURL).hostname; } catch { name = '自用在线源'; }
+        }
+        const key = 'avod_' + Date.now().toString(36);
+        await updateConfig(next => {
+          next.wishlist = { ...(next.wishlist || {}) };
+          const cur = Array.isArray(next.wishlist.adult_vod_sites) ? [...next.wishlist.adult_vod_sites] : [];
+          const norm = apiURL.replace(/\/+$/, '').toLowerCase();
+          if (!cur.some(x => String(x.api || '').replace(/\/+$/, '').toLowerCase() === norm)) {
+            cur.push({ key, name, api: apiURL, enabled: true });
+          }
+          next.wishlist.adult_vod_sites = cur;
+        });
+        $('adult-vod-name').value = '';
+        $('adult-vod-api').value = '';
+        renderAdultVodSites();
+        toast(`添加成功：${res.message || '接口可用'}`);
+      } catch (err) {
+        toast('接口测试失败：' + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '测试并添加';
+      }
+    };
+  }
+
+  if ($('btn-adult-vod-import')) {
+    $('btn-adult-vod-import').onclick = async () => {
+      const urlStr = ($('adult-vod-import-url')?.value || '').trim();
+      if (!urlStr) {
+        toast('请先粘贴 TVBox JSON 配置链接或单个接口地址', true);
+        return;
+      }
+      const btn = $('btn-adult-vod-import');
+      btn.disabled = true;
+      btn.textContent = '解析中…';
+      try {
+        const res = await api('/api/adult-vod/import', {
+          method: 'POST',
+          body: JSON.stringify({ url: urlStr }),
+        });
+        const imported = Array.isArray(res.sites) ? res.sites : [];
+        let added = 0;
+        await updateConfig(next => {
+          next.wishlist = { ...(next.wishlist || {}) };
+          const cur = Array.isArray(next.wishlist.adult_vod_sites) ? [...next.wishlist.adult_vod_sites] : [];
+          const seen = new Set(cur.map(x => String(x.api || '').replace(/\/+$/, '').toLowerCase()));
+          for (const s of imported) {
+            const norm = String(s.api || '').replace(/\/+$/, '').toLowerCase();
+            if (!norm || seen.has(norm)) continue;
+            seen.add(norm);
+            cur.push({ key: s.key || ('avod_' + Math.random().toString(36).slice(2, 7)), name: s.name || s.key, api: s.api, enabled: true });
+            added++;
+          }
+          next.wishlist.adult_vod_sites = cur;
+        });
+        $('adult-vod-import-url').value = '';
+        renderAdultVodSites();
+        toast(`已导入 ${added} 个私密在线源（共解析出 ${imported.length} 个标准接口）`);
+      } catch (err) {
+        toast('导入失败：' + err.message, true);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '导入 JSON';
+      }
+    };
+  }
+
+  if ($('adult-vod-sites-list')) {
+    $('adult-vod-sites-list').onchange = async e => {
+      const cb = e.target.closest('input[data-avod-toggle]');
+      if (!cb) return;
+      const idx = parseInt(cb.dataset.avodToggle, 10);
+      try {
+        await updateConfig(next => {
+          const cur = Array.isArray(next.wishlist?.adult_vod_sites) ? [...next.wishlist.adult_vod_sites] : [];
+          if (cur[idx]) cur[idx] = { ...cur[idx], enabled: cb.checked };
+          next.wishlist = { ...(next.wishlist || {}), adult_vod_sites: cur };
+        });
+        toast(cb.checked ? '已启用该在线源' : '已停用该在线源');
+      } catch (err) {
+        toast(err.message, true);
+        renderAdultVodSites();
+      }
+    };
+    $('adult-vod-sites-list').onclick = async e => {
+      const testBtn = e.target.closest('button[data-avod-test]');
+      if (testBtn) {
+        const idx = parseInt(testBtn.dataset.avodTest, 10);
+        const site = (config?.wishlist?.adult_vod_sites || [])[idx];
+        if (!site) return;
+        testBtn.disabled = true;
+        testBtn.textContent = '测速…';
+        try {
+          const res = await api('/api/adult-vod/test', { method: 'POST', body: JSON.stringify(site) });
+          toast(`${site.name}：${res.message}`);
+        } catch (err) {
+          toast(`${site.name} 失败：${err.message}`, true);
+        } finally {
+          testBtn.disabled = false;
+          testBtn.textContent = '测试';
+        }
+        return;
+      }
+      const delBtn = e.target.closest('button[data-avod-del]');
+      if (delBtn) {
+        const idx = parseInt(delBtn.dataset.avodDel, 10);
+        try {
+          await updateConfig(next => {
+            const cur = Array.isArray(next.wishlist?.adult_vod_sites) ? [...next.wishlist.adult_vod_sites] : [];
+            cur.splice(idx, 1);
+            next.wishlist = { ...(next.wishlist || {}), adult_vod_sites: cur };
+          });
+          renderAdultVodSites();
+          toast('已删除该在线源');
+        } catch (err) {
+          toast(err.message, true);
+        }
+      }
+    };
+  }
+
+  async function loadAdultVodPreviewEpisode(item, epIdx) {
+    stopTVBoxPreviewMedia();
+    const eps = (Array.isArray(item.episodes) && item.episodes.length)
+      ? item.episodes
+      : [{ index: 1, name: '正片', url: item.url }];
+    const ep = eps.find(x => x.index === epIdx) || eps[0];
+    if (!ep?.url) {
+      setPreviewStatus('❌ 缺少有效播放地址', 'err');
+      return;
+    }
+    const sel = $('tvbox-preview-ep');
+    sel.innerHTML = eps.map(x =>
+      `<option value="${x.index}" ${x.index === ep.index ? 'selected' : ''}>${esc(x.name || ('第' + x.index + '段'))}</option>`
+    ).join('');
+    setPreviewStatus('正在解析去广告 M3U8 清单…');
+    $('tvbox-preview-badges').innerHTML = '';
+
+    try {
+      const res = await api('/api/adult-vod/preview', {
+        method: 'POST',
+        body: JSON.stringify({ url: ep.url }),
+      });
+      if (!tvboxPreviewItem || !tvboxPreviewItem._isAdultVod || tvboxPreviewItem.id !== item.id) {
+        return;
+      }
+      tvboxPreviewItem._activeEp = ep;
+      const badges = [];
+      if (res.direct_mp4) {
+        badges.push('<span class="stat-pill ok">MP4 直链</span>');
+      } else {
+        badges.push(`<span class="stat-pill ok">已去广告 ${res.ads_stripped || 0} 片</span>`);
+        badges.push(`<span class="stat-pill ${res.encrypted ? 'warn' : 'ok'}">${res.encrypted ? '🔒 AES-128 加密' : '🔓 无加密标准流'}</span>`);
+        badges.push(`<span class="stat-pill">${res.segments || 0} 个分片</span>`);
+      }
+      if (res.ts_host) badges.push(`<span class="stat-pill">CDN: ${esc(res.ts_host)}</span>`);
+      $('tvbox-preview-badges').innerHTML = badges.join('');
+
+      const video = $('tvbox-preview-video');
+      const onReady = () => {
+        setPreviewStatus(`✅ 在线预览就绪（${ep.name || '正片'} · 仅浏览器内播放，不会自动写库）`, 'ok');
+      };
+      video.onloadedmetadata = onReady;
+      video.onplaying = onReady;
+      video.onerror = () => {
+        const code = video.error ? `code=${video.error.code}` : '';
+        setPreviewStatus(`❌ 浏览器播放失败（${code || '视频流无法加载'}），可复制链接用外部播放器打开`, 'err');
+      };
+
+      const canNativeHls = res.direct_mp4 || !!video.canPlayType('application/vnd.apple.mpegurl');
+      if (canNativeHls) {
+        video.src = res.play_url;
+        video.play().catch(() => {
+          setPreviewStatus('已就绪，请点击播放器 ▶ 按钮开始播放', 'warn');
+        });
+      } else {
+        const Hls = await ensureHlsJs();
+        if (!Hls.isSupported()) {
+          setPreviewStatus('❌ 当前浏览器不支持 HLS，请用 Safari / Chrome 播放', 'err');
+          return;
+        }
+        const hls = new Hls({ maxBufferLength: 15, enableWorker: true });
+        tvboxPreviewHls = hls;
+        hls.on(Hls.Events.MANIFEST_PARSED, () => {
+          video.play().catch(() => {
+            setPreviewStatus('已解析清单，请点击播放器 ▶ 按钮开始播放', 'warn');
+          });
+        });
+        hls.on(Hls.Events.ERROR, (_, data) => {
+          if (data?.fatal) {
+            setPreviewStatus(`❌ 在线播放失败（${data.type}: ${data.details}），可换源或复制链接`, 'err');
+            try { hls.destroy(); } catch {}
+            tvboxPreviewHls = null;
+          }
+        });
+        hls.loadSource(res.play_url);
+        hls.attachMedia(video);
+      }
+    } catch (err) {
+      setPreviewStatus('❌ 解析流失败：' + err.message, 'err');
+    }
+  }
+
+  function openAdultVodPreview(item) {
+    tvboxPreviewItem = { ...item, _isAdultVod: true };
+    const epCnt = (item.episodes && item.episodes.length) || 1;
+    $('tvbox-preview-title').textContent = `在线预览 · ${item.title}`;
+    $('tvbox-preview-sub').textContent = `${item.source || '私密在线源'} · 共 ${epCnt} 段 · 预览不入库，满意再按需保存 .strm`;
+    const addBtn = $('btn-tvbox-preview-add');
+    addBtn.disabled = false;
+    addBtn.textContent = '保存 .strm 到私密目录';
+    $('tvbox-preview-mask').classList.add('show');
+    loadAdultVodPreviewEpisode(tvboxPreviewItem, 1);
+  }
+
   function openTVBoxPreview(item) {
     tvboxPreviewItem = item;
     $('tvbox-preview-title').textContent = `试播测试 · ${item.title}`;
@@ -3559,7 +3859,11 @@
   $('tvbox-preview-ep').onchange = e => {
     if (!tvboxPreviewItem) return;
     const ep = parseInt(e.target.value, 10) || 1;
-    loadTVBoxPreviewEpisode(tvboxPreviewItem, ep);
+    if (tvboxPreviewItem._isAdultVod) {
+      loadAdultVodPreviewEpisode(tvboxPreviewItem, ep);
+    } else {
+      loadTVBoxPreviewEpisode(tvboxPreviewItem, ep);
+    }
   };
   $('btn-tvbox-preview-close').onclick = closeTVBoxPreview;
   $('btn-tvbox-preview-cancel').onclick = closeTVBoxPreview;
@@ -3569,6 +3873,24 @@
     const item = tvboxPreviewItem;
     const btn = $('btn-tvbox-preview-add');
     btn.disabled = true;
+    if (item._isAdultVod) {
+      btn.textContent = '正在保存…';
+      try {
+        const ep = item._activeEp || (item.episodes && item.episodes[0]) || { name: '', url: item.url };
+        const epSuffix = (item.episodes && item.episodes.length > 1 && ep.name) ? ` - ${ep.name}` : '';
+        const res = await api('/api/adult-vod/save-strm', {
+          method: 'POST',
+          body: JSON.stringify({ title: item.title + epSuffix, url: ep.url || item.url }),
+        });
+        toast(`已保存 .strm 到私密目录（不触发推送）：${res.path}`);
+        btn.textContent = '已保存 ✓';
+      } catch (err) {
+        toast('保存失败：' + err.message, true);
+        btn.disabled = false;
+        btn.textContent = '保存 .strm 到私密目录';
+      }
+      return;
+    }
     btn.textContent = '正在入库…';
     try {
       const res = await api('/api/tvbox/add', {

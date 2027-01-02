@@ -94,10 +94,15 @@ func toSimplifiedCN(s string) string {
 	return b.String()
 }
 
-// expandAdultQueries 针对私密/18+ 检索词做智能多形态扩展：
+// ExpandAdultQueries 针对私密/18+ 检索词做智能多形态扩展（供磁力源与自定义在线源复用）：
 // 1. 番号格式归一（"ssis001" -> "SSIS-001", "SSIS001"）；
 // 2. 英文词去空格紧凑变体（"hongkong doll" -> "hongkongdoll"，在 Sukebei / DHT 命中率提升 50-100 倍）；
 // 3. 中文简繁双查（"国产" -> "国产"+"國產"，"波多野结衣" -> "波多野结衣"+"波多野結衣"）。
+func ExpandAdultQueries(raw string) []string {
+	return expandAdultQueries(raw)
+}
+
+// expandAdultQueries 针对私密/18+ 检索词做智能多形态扩展。
 func expandAdultQueries(raw string) []string {
 	q := strings.TrimSpace(raw)
 	if q == "" {
